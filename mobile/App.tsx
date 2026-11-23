@@ -4,9 +4,13 @@ import { isRunningInExpoGo } from 'expo';
 import Constants from 'expo-constants';
 import * as Notifications from 'expo-notifications';
 import { AndroidImportance } from 'expo-notifications';
+import * as SecureStore from 'expo-secure-store';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { AppState, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { evaluateAssemblyAreaReport, type AssemblyArea } from './assemblySafety.mjs';
+import { getFreshLocation } from './freshLocation.mjs';
+import { createIncidentSessionStore, getActiveIncident, normalizeApiUrl, postIncidentAcknowledgement } from './incidentSession.mjs';
+import { isIncidentLocationTaskRunning, startIncidentLocationTask, stopIncidentLocationTask } from './incidentLocationTask';
 
 type Incident = {
   id: string;
@@ -15,8 +19,10 @@ type Incident = {
   assemblyArea: AssemblyArea | null;
 };
 
-type LocationState = 'waiting' | 'permission' | 'reading' | 'ready' | 'denied' | 'error';
+type LocationState = 'waiting' | 'not_requested' | 'permission' | 'reading' | 'ready' | 'denied' | 'error';
 type SafeReportState = 'not_reported' | 'checking' | 'sending' | 'reported' | 'not_confirmed';
+type AcknowledgementState = 'pending' | 'confirmed' | 'failed';
+type TrackingState = 'not_started' | 'starting' | 'active' | 'permission_denied' | 'stopped' | 'error';
 
 Notifications.setNotificationHandler({
   handleNotification: async () => ({
@@ -29,14 +35,19 @@ Notifications.setNotificationHandler({
 
 const DEFAULT_PROTOCOL =
   'Leave by the nearest safe exit. Go to the north car park assembly point. Follow workplace instructions and do not re-enter until the incident manager says it is safe.';
+const incidentSessionStore = createIncidentSessionStore(SecureStore);
 
 export default function App() {
   const [apiUrl, setApiUrl] = useState(process.env.EXPO_PUBLIC_API_URL ?? '');
   const [pushToken, setPushToken] = useState<string | null>(null);
-  const [pushStatus, setPushStatus] = useState('Notifications are not registered.');
+  const [sessionRestored, setSessionRestored] = useState(false);
+  const [activeIncidentChecked, setActiveIncidentChecked] = useState(false);
+  const [pushStatus, setPushStatus] = useState('Restoring saved device setup…');
   const [busy, setBusy] = useState(false);
   const [incident, setIncident] = useState<Incident | null>(null);
   const [resolvedNotice, setResolvedNotice] = useState<string | null>(null);
+  const [acknowledgementState, setAcknowledgementState] = useState<AcknowledgementState>('pending');
+  const [acknowledgementError, setAcknowledgementError] = useState<string | null>(null);
   const [acknowledgedAt, setAcknowledgedAt] = useState<number | null>(null);
   const [locationState, setLocationState] = useState<LocationState>('waiting');
   const [location, setLocation] = useState<Location.LocationObject | null>(null);
@@ -44,10 +55,35 @@ export default function App() {
   const [safeReportState, setSafeReportState] = useState<SafeReportState>('not_reported');
   const [safeReportMessage, setSafeReportMessage] = useState<string | null>(null);
   const [safeReportedAt, setSafeReportedAt] = useState<string | null>(null);
+  const [trackingState, setTrackingState] = useState<TrackingState>('not_started');
+  const [trackingMessage, setTrackingMessage] = useState<string | null>(null);
   const handledIncidentIds = useRef(new Set<string>());
+  const activeIncidentRef = useRef<Incident | null>(null);
+  const serverClockOffsetMs = useRef(0);
 
-  const normalizedApiUrl = apiUrl.trim().replace(/\/$/, '');
+  const normalizedApiUrl = normalizeApiUrl(apiUrl);
   const projectId = Constants.easConfig?.projectId ?? Constants.expoConfig?.extra?.eas?.projectId;
+
+  useEffect(() => { activeIncidentRef.current = incident; }, [incident]);
+
+  useEffect(() => {
+    let active = true;
+    void incidentSessionStore.load(process.env.EXPO_PUBLIC_API_URL ?? '').then((session) => {
+      if (!active) return;
+      setApiUrl(session.apiUrl);
+      setPushToken(session.pushToken);
+      setPushStatus(session.pushToken
+        ? 'Saved device setup restored. Re-register if the local server was restarted.'
+        : 'Notifications are not registered.');
+      setSessionRestored(true);
+    }).catch((error) => {
+      if (!active) return;
+      setPushStatus(`Saved device setup could not be restored. Register again. ${error instanceof Error ? error.message : ''}`.trim());
+      setApiUrl(process.env.EXPO_PUBLIC_API_URL ?? '');
+      setSessionRestored(true);
+    });
+    return () => { active = false; };
+  }, []);
 
   const postLocationUpdate = useCallback(async (incidentId: string, locationPayload: Record<string, unknown> | null, status: string) => {
     try {
@@ -55,7 +91,7 @@ export default function App() {
       const response = await fetch(`${normalizedApiUrl}/api/incidents/${encodeURIComponent(incidentId)}/location`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ device: pushToken, locationStatus: status, location: locationPayload }),
+        body: JSON.stringify({ device: pushToken, locationStatus: status, location: locationPayload, reportKind: 'acknowledgement' }),
       });
       if (!response.ok) throw new Error(`Server returned ${response.status}`);
     } catch (error) {
@@ -63,28 +99,51 @@ export default function App() {
     }
   }, [normalizedApiUrl, pushToken]);
 
-  const handleIncidentOpen = useCallback(async (incoming: Incident) => {
+  const handleIncidentOpen = useCallback(async (incoming: Incident, existingAcknowledgedAt: string | null = null, serverNow: string | null = null) => {
     setResolvedNotice(null);
     setIncident(incoming);
-    setAcknowledgedAt(Date.now());
+    setAcknowledgementState('pending');
+    setAcknowledgementError(null);
+    setAcknowledgedAt(null);
     setLocation(null);
     setLocationError(null);
-    setLocationState('permission');
+    setLocationState('waiting');
     setSafeReportState('not_reported');
     setSafeReportMessage(null);
     setSafeReportedAt(null);
+    setTrackingMessage(null);
 
-    try {
-      if (!normalizedApiUrl) throw new Error('Enter the local server address first.');
-      const response = await fetch(`${normalizedApiUrl}/api/incidents/${encodeURIComponent(incoming.id)}/acknowledge`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ acknowledgedAt: new Date().toISOString(), device: pushToken, locationStatus: 'pending' }),
-      });
-      if (!response.ok) throw new Error(`Server returned ${response.status}`);
-    } catch (error) {
-      setLocationError(`Acknowledgement could not reach the server: ${error instanceof Error ? error.message : 'network error'}`);
+    const parsedServerNow = serverNow ? Date.parse(serverNow) : Number.NaN;
+    if (Number.isFinite(parsedServerNow)) serverClockOffsetMs.current = parsedServerNow - Date.now();
+
+    if (existingAcknowledgedAt) {
+      setAcknowledgementState('confirmed');
+      setAcknowledgedAt(Date.parse(existingAcknowledgedAt));
+      setLocationState('not_requested');
+      setTrackingState(await isIncidentLocationTaskRunning(incoming.id) ? 'active' : 'not_started');
+      return;
     }
+
+    const acknowledgement = await postIncidentAcknowledgement({
+      apiUrl: normalizedApiUrl,
+      incidentId: incoming.id,
+      device: pushToken,
+    });
+    if (!acknowledgement.ok) {
+      setAcknowledgementState('failed');
+      setLocationState('not_requested');
+      setAcknowledgementError(`Bouncer could not confirm your acknowledgement. Instructions remain available; tell management so they can account for you. ${acknowledgement.error}`);
+      return;
+    }
+    setAcknowledgementState('confirmed');
+    setAcknowledgementError(null);
+    setAcknowledgedAt(Date.parse(acknowledgement.acknowledgedAt));
+    if (acknowledgement.serverNow) {
+      const acknowledgedServerNow = Date.parse(acknowledgement.serverNow);
+      if (Number.isFinite(acknowledgedServerNow)) serverClockOffsetMs.current = acknowledgedServerNow - Date.now();
+    }
+    setLocationState('permission');
+    setTrackingState('not_started');
 
     try {
       const permission = await Location.requestForegroundPermissionsAsync();
@@ -92,14 +151,18 @@ export default function App() {
         setLocationState('denied');
         await postLocationUpdate(incoming.id, null, 'denied');
       } else {
-        const reading = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.High });
+        const reading = await getFreshLocation<Location.LocationObject, Location.LocationOptions>({
+          getCurrentPositionAsync: (options: Location.LocationOptions) => Location.getCurrentPositionAsync(options),
+          watchPositionAsync: (options: Location.LocationOptions, onLocation: Location.LocationCallback, onError?: Location.LocationErrorCallback) => Location.watchPositionAsync(options, onLocation, onError),
+          options: { accuracy: Location.Accuracy.High, timeInterval: 1_000, distanceInterval: 0 },
+        });
         setLocation(reading);
         setLocationState('ready');
         const locationPayload = {
           latitude: reading.coords.latitude,
           longitude: reading.coords.longitude,
           accuracyMeters: reading.coords.accuracy,
-          capturedAt: new Date(reading.timestamp).toISOString(),
+          capturedAt: new Date(reading.timestamp + serverClockOffsetMs.current).toISOString(),
         };
         await postLocationUpdate(incoming.id, locationPayload, 'available');
       }
@@ -110,16 +173,78 @@ export default function App() {
     }
   }, [normalizedApiUrl, postLocationUpdate, pushToken]);
 
-  const openFromNotification = useCallback((response: Notifications.NotificationResponse | null) => {
-    const data = response?.notification.request.content.data;
+  const retryAcknowledgement = async () => {
+    if (!incident) return;
+    setAcknowledgementState('pending');
+    setAcknowledgementError(null);
+    const acknowledgement = await postIncidentAcknowledgement({
+      apiUrl: normalizedApiUrl,
+      incidentId: incident.id,
+      device: pushToken,
+    });
+    if (!acknowledgement.ok) {
+      setAcknowledgementState('failed');
+      setAcknowledgementError(`Bouncer could not confirm your acknowledgement. Instructions remain available; tell management so they can account for you. ${acknowledgement.error}`);
+      return;
+    }
+    setAcknowledgementState('confirmed');
+    setAcknowledgementError(null);
+    setAcknowledgedAt(Date.parse(acknowledgement.acknowledgedAt));
+    if (acknowledgement.serverNow) {
+      const acknowledgedServerNow = Date.parse(acknowledgement.serverNow);
+      if (Number.isFinite(acknowledgedServerNow)) serverClockOffsetMs.current = acknowledgedServerNow - Date.now();
+    }
+    setLocationState('not_requested');
+  };
+
+  const enableIncidentLocation = async () => {
+    if (!incident || acknowledgementState !== 'confirmed' || !pushToken) return;
+    setTrackingState('starting');
+    setTrackingMessage('Android will ask for background location permission. If granted, Bouncer reports intermittent location only while this incident is active. You can decline and remain acknowledged; management will need to account for you manually.');
+    try {
+      const result = await startIncidentLocationTask(incident.id, normalizedApiUrl, pushToken);
+      if (result.status === 'permission_denied') {
+        setTrackingState('permission_denied');
+        await postTrackingState(incident.id, 'permission_denied');
+        setTrackingMessage('Background location permission was not granted. Your acknowledgement remains recorded; management will need to account for you manually.');
+        return;
+      }
+      setTrackingState('active');
+      setTrackingMessage('Location sharing is active for this incident. Android may vary the report interval; management can see the latest report time and accuracy.');
+    } catch (error) {
+      setTrackingState('error');
+      setTrackingMessage(`Location sharing could not start. Your acknowledgement remains recorded; tell management so they can account for you. ${error instanceof Error ? error.message : ''}`);
+    }
+  };
+
+  const disableIncidentLocation = async () => {
+    if (!incident) return;
+    await stopIncidentLocationTask(incident.id, normalizedApiUrl, pushToken);
+    setTrackingState('stopped');
+    setTrackingMessage('Location sharing stopped. Tell management so they can account for you manually.');
+  };
+
+  const postTrackingState = async (incidentId: string, status: string) => {
+    if (!normalizedApiUrl || !pushToken) return;
+    await fetch(`${normalizedApiUrl}/api/incidents/${encodeURIComponent(incidentId)}/location`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ device: pushToken, trackingStatus: status }),
+    });
+  };
+
+  const openIncidentData = useCallback((data: Record<string, unknown> | undefined) => {
     if (!data || typeof data.incidentId !== 'string') return;
     const incidentId = data.incidentId;
     if (data.action === 'resolved') {
-      if (!incident || incident.id === incidentId) {
+      if (!activeIncidentRef.current || activeIncidentRef.current.id === incidentId) {
         setIncident(null);
         setResolvedNotice(`${typeof data.title === 'string' ? data.title : 'The incident'} has been resolved.`);
         setLocationState('waiting');
       }
+      void stopIncidentLocationTask(incidentId, normalizedApiUrl, pushToken);
+      setTrackingState('stopped');
+      setTrackingMessage('The incident ended. Location sharing has stopped.');
+      handledIncidentIds.current.delete(incidentId);
       void Notifications.clearLastNotificationResponseAsync();
       return;
     }
@@ -131,25 +256,86 @@ export default function App() {
       protocol: typeof data.protocol === 'string' ? data.protocol : DEFAULT_PROTOCOL,
       assemblyArea: parseAssemblyArea(data.assemblyArea),
     });
+  }, [handleIncidentOpen, normalizedApiUrl, pushToken]);
+
+  const openFromNotification = useCallback((response: Notifications.NotificationResponse | null) => {
+    const data = response?.notification.request.content.data;
+    openIncidentData(data);
     void Notifications.clearLastNotificationResponseAsync();
-  }, [handleIncidentOpen, incident]);
+  }, [openIncidentData]);
+
+  const refreshActiveIncident = useCallback(async () => {
+    if (!sessionRestored) return;
+    if (!normalizedApiUrl || !pushToken) {
+      setActiveIncidentChecked(true);
+      return;
+    }
+
+    setActiveIncidentChecked(false);
+    const incidentAtRequestStart = activeIncidentRef.current?.id ?? null;
+    const result = await getActiveIncident({ apiUrl: normalizedApiUrl, device: pushToken });
+    if (!result.ok) {
+      setPushStatus(`Could not check for an active incident. ${result.error}`);
+      setActiveIncidentChecked(true);
+      return;
+    }
+
+    if (result.serverNow) {
+      const serverNowMs = Date.parse(result.serverNow);
+      if (Number.isFinite(serverNowMs)) serverClockOffsetMs.current = serverNowMs - Date.now();
+    }
+
+    const current = activeIncidentRef.current;
+    if (!result.incident) {
+      void stopIncidentLocationTask(undefined, normalizedApiUrl, pushToken);
+      if (current && current.id === incidentAtRequestStart) {
+        setTrackingState('stopped');
+        setIncident(null);
+        setResolvedNotice(`${current.title} is no longer active on the server. Check with management if you need help.`);
+        handledIncidentIds.current.delete(current.id);
+      }
+      setActiveIncidentChecked(true);
+      return;
+    }
+
+    const active = result.incident as Incident;
+    if (typeof active.id !== 'string' || typeof active.title !== 'string' || typeof active.protocol !== 'string') {
+      setPushStatus('The server returned an invalid active incident. Ask management to check the admin page.');
+      setActiveIncidentChecked(true);
+      return;
+    }
+    if (!handledIncidentIds.current.has(active.id)) {
+      handledIncidentIds.current.add(active.id);
+      await handleIncidentOpen(active, result.acknowledgedAt, result.serverNow);
+    }
+    setActiveIncidentChecked(true);
+  }, [handleIncidentOpen, normalizedApiUrl, pushToken, sessionRestored]);
 
   useEffect(() => {
+    if (!sessionRestored) return;
+    void refreshActiveIncident();
+  }, [refreshActiveIncident, sessionRestored]);
+
+  useEffect(() => {
+    if (!sessionRestored) return;
     const subscription = Notifications.addNotificationResponseReceivedListener(openFromNotification);
     void Notifications.getLastNotificationResponseAsync().then(openFromNotification);
     return () => subscription.remove();
-  }, [openFromNotification]);
+  }, [openFromNotification, sessionRestored]);
 
   useEffect(() => {
     const subscription = Notifications.addNotificationReceivedListener((notification) => {
-      const data = notification.request.content.data;
-      if (!data || data.action !== 'resolved' || typeof data.incidentId !== 'string' || incident?.id !== data.incidentId) return;
-      setIncident(null);
-      setResolvedNotice(`${typeof data.title === 'string' ? data.title : 'The incident'} has been resolved.`);
-      setLocationState('waiting');
+      openIncidentData(notification.request.content.data);
     });
     return () => subscription.remove();
-  }, [incident]);
+  }, [openIncidentData]);
+
+  useEffect(() => {
+    const subscription = AppState.addEventListener('change', (state) => {
+      if (state === 'active') void refreshActiveIncident();
+    });
+    return () => subscription.remove();
+  }, [refreshActiveIncident]);
 
   const registerForPush = async () => {
     if (!normalizedApiUrl) {
@@ -163,6 +349,7 @@ export default function App() {
     setBusy(true);
     setPushStatus('Setting up Android notifications…');
     try {
+      await incidentSessionStore.saveApiUrl(normalizedApiUrl);
       if (Platform.OS === 'android') {
         await Notifications.setNotificationChannelAsync('incidents', {
           name: 'Incident alerts',
@@ -176,14 +363,16 @@ export default function App() {
       if (!permission.granted) throw new Error('Notification permission was not granted.');
       if (!projectId) throw new Error('EAS project ID is not configured yet. Complete the EAS setup step first.');
       const result = await Notifications.getExpoPushTokenAsync({ projectId });
-      setPushToken(result.data);
       const response = await fetch(`${normalizedApiUrl}/api/devices/register`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ token: result.data, platform: Platform.OS, deviceName: Constants.deviceName ?? 'Android device' }),
       });
       if (!response.ok) throw new Error(`Device registration failed with HTTP ${response.status}.`);
+      await incidentSessionStore.savePushToken(result.data);
+      setApiUrl(normalizedApiUrl);
       setPushStatus('Registered with the local prototype server.');
+      setPushToken(result.data);
     } catch (error) {
       setPushStatus(error instanceof Error ? error.message : 'Push registration failed.');
     } finally {
@@ -231,12 +420,16 @@ export default function App() {
         return;
       }
 
-      const reading = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Highest });
+      const reading = await getFreshLocation<Location.LocationObject, Location.LocationOptions>({
+        getCurrentPositionAsync: (options: Location.LocationOptions) => Location.getCurrentPositionAsync(options),
+        watchPositionAsync: (options: Location.LocationOptions, onLocation: Location.LocationCallback, onError?: Location.LocationErrorCallback) => Location.watchPositionAsync(options, onLocation, onError),
+        options: { accuracy: Location.Accuracy.Highest, timeInterval: 1_000, distanceInterval: 0 },
+      });
       const locationPayload = {
         latitude: reading.coords.latitude,
         longitude: reading.coords.longitude,
         accuracyMeters: reading.coords.accuracy,
-        capturedAt: new Date(reading.timestamp).toISOString(),
+        capturedAt: new Date(reading.timestamp + serverClockOffsetMs.current).toISOString(),
       };
       const check = evaluateAssemblyAreaReport({
         incidentActive: true,
@@ -310,16 +503,27 @@ export default function App() {
       <View style={styles.container}>
         <StatusBar style="dark" />
         <ScrollView contentContainerStyle={styles.content}>
-          <Pressable accessibilityRole="button" onPress={() => setIncident(null)} style={styles.backButton}>
-            <Text style={styles.backButtonText}>← Back</Text>
-          </Pressable>
           <Text style={styles.eyebrow}>ACTIVE INCIDENT</Text>
           <Text style={styles.title}>{incident.title}</Text>
           <View style={styles.ackCard}>
             <View style={styles.indicator} />
             <View style={styles.cardText}>
-              <Text style={styles.cardTitle}>Acknowledged</Text>
-              <Text style={styles.body}>{acknowledgedAt ? `Opened at ${new Date(acknowledgedAt).toLocaleTimeString()}` : ''}</Text>
+              <Text style={styles.cardTitle}>
+                {acknowledgementState === 'confirmed' ? 'Acknowledged' : acknowledgementState === 'pending' ? 'Sending acknowledgement…' : 'Acknowledgement not confirmed'}
+              </Text>
+              <Text style={styles.body}>
+                {acknowledgementState === 'confirmed'
+                  ? `Server confirmed at ${acknowledgedAt ? new Date(acknowledgedAt).toLocaleTimeString() : ''}.`
+                  : acknowledgementState === 'pending'
+                    ? 'Waiting for Bouncer to confirm receipt.'
+                    : 'Follow the instructions and tell management so they can account for you.'}
+              </Text>
+              {acknowledgementError ? <Text style={styles.error}>{acknowledgementError}</Text> : null}
+              {acknowledgementState === 'failed' ? (
+                <Pressable accessibilityRole="button" onPress={() => void retryAcknowledgement()} style={styles.retryButton}>
+                  <Text style={styles.retryButtonText}>Retry acknowledgement</Text>
+                </Pressable>
+              ) : null}
             </View>
           </View>
           <View style={styles.protocolCard}>
@@ -333,7 +537,28 @@ export default function App() {
             {location ? <Text style={styles.coordinate}>{location.coords.latitude.toFixed(6)}, {location.coords.longitude.toFixed(6)}</Text> : null}
             {locationError ? <Text style={styles.error}>{locationError}</Text> : null}
             {locationState === 'denied' ? <Text style={styles.body}>Manual check is required because location permission was denied.</Text> : null}
-            <Text style={styles.privacyNote}>A one-time location reading is sent with the acknowledgement when permission is granted.</Text>
+            <Text style={styles.privacyNote}>
+              {acknowledgementState === 'failed'
+                ? 'No location was requested because the server has not confirmed your acknowledgement.'
+                : Platform.OS === 'android'
+                  ? 'The one-time reading above is sent after acknowledgement. Intermittent background sharing is a separate choice and only runs during this active incident.'
+                  : 'The one-time reading above is sent after acknowledgement. Background incident sharing is not available in this prototype on this platform.'}
+            </Text>
+            {Platform.OS === 'android' && acknowledgementState === 'confirmed' && trackingState !== 'active' ? (
+              <Text style={styles.privacyNote}>Optional: enable intermittent reports during this incident. Android may ask you to allow location all the time. If you decline, your acknowledgement stays recorded and management will use manual follow-up.</Text>
+            ) : null}
+            {trackingState === 'active' && !trackingMessage ? <Text style={styles.reportedText}>Incident location sharing is active.</Text> : null}
+            {trackingMessage ? <Text accessibilityLiveRegion="polite" style={trackingState === 'active' ? styles.reportedText : styles.safeReportMessage}>{trackingMessage}</Text> : null}
+            {acknowledgementState === 'confirmed' && trackingState !== 'active' ? (
+              <Pressable accessibilityRole="button" disabled={trackingState === 'starting'} onPress={() => void enableIncidentLocation()} style={[styles.safeButton, trackingState === 'starting' && styles.disabledButton]}>
+                <Text style={styles.safeButtonText}>{trackingState === 'starting' ? 'Starting location sharing…' : 'Enable incident location sharing'}</Text>
+              </Pressable>
+            ) : null}
+            {Platform.OS === 'android' && trackingState === 'active' ? (
+              <Pressable accessibilityRole="button" onPress={() => void disableIncidentLocation()} style={styles.retryButton}>
+                <Text style={styles.retryButtonText}>Stop location sharing</Text>
+              </Pressable>
+            ) : null}
           </View>
           <View style={styles.safeCard}>
             <Text style={styles.sectionLabel}>ASSEMBLY POINT</Text>
@@ -358,6 +583,19 @@ export default function App() {
     );
   }
 
+  if (!activeIncidentChecked) {
+    return (
+      <View style={styles.container}>
+        <StatusBar style="dark" />
+        <View style={styles.content}>
+          <Text style={styles.eyebrow}>BOUNCER</Text>
+          <Text style={styles.title}>Checking incident status…</Text>
+          <Text style={styles.body}>Bouncer is checking whether there is an active incident for this device.</Text>
+        </View>
+      </View>
+    );
+  }
+
   return (
     <View style={styles.container}>
       <StatusBar style="dark" />
@@ -365,7 +603,7 @@ export default function App() {
         <Text style={styles.eyebrow}>ANDROID DEVICE SPIKE</Text>
         <Text style={styles.title}>Bouncer</Text>
         {resolvedNotice ? <View style={styles.resolvedCard}><Text style={styles.resolvedText}>{resolvedNotice}</Text></View> : null}
-        <Text style={styles.description}>Register this Android device, send a test incident, and acknowledge it by opening the notification.</Text>
+        <Text style={styles.description}>Register this Android device and test the incident response flow. When an incident is active, Bouncer opens its instructions here.</Text>
         <View style={styles.readyCard}>
           <View style={styles.indicator} />
           <View style={styles.cardText}>
@@ -374,11 +612,11 @@ export default function App() {
           </View>
         </View>
         <Text style={styles.sectionLabel}>LOCAL SERVER ADDRESS</Text>
-        <TextInput accessibilityLabel="Local server address" autoCapitalize="none" autoCorrect={false} keyboardType="url" onChangeText={setApiUrl} style={styles.input} value={apiUrl} />
-        <Pressable accessibilityRole="button" disabled={busy} onPress={registerForPush} style={[styles.primaryButton, busy && styles.disabledButton]}>
+        <TextInput accessibilityLabel="Local server address" autoCapitalize="none" autoCorrect={false} editable={sessionRestored && !busy} keyboardType="url" onChangeText={setApiUrl} style={styles.input} value={apiUrl} />
+        <Pressable accessibilityRole="button" disabled={busy || !sessionRestored} onPress={registerForPush} style={[styles.primaryButton, (busy || !sessionRestored) && styles.disabledButton]}>
           <Text style={styles.primaryButtonText}>{busy ? 'Please wait…' : pushToken ? 'Register device again' : 'Enable incident notifications'}</Text>
         </Pressable>
-        <Pressable accessibilityRole="button" disabled={busy || !pushToken} onPress={sendTestIncident} style={[styles.secondaryButton, (busy || !pushToken) && styles.disabledButton]}>
+        <Pressable accessibilityRole="button" disabled={busy || !sessionRestored || !pushToken} onPress={sendTestIncident} style={[styles.secondaryButton, (busy || !sessionRestored || !pushToken) && styles.disabledButton]}>
           <Text style={styles.secondaryButtonText}>Send test incident to this device</Text>
         </Pressable>
         <Text style={styles.footerNote}>The development server must be running on this computer and reachable over the same Wi‑Fi network. This local prototype is not authenticated or suitable for production.</Text>
@@ -389,6 +627,7 @@ export default function App() {
 
 function locationStateLabel(state: LocationState) {
   switch (state) {
+    case 'not_requested': return 'Location not requested';
     case 'permission': return 'Requesting location permission…';
     case 'reading': return 'Reading current location…';
     case 'ready': return 'Location reading sent with acknowledgement';
@@ -421,8 +660,6 @@ function describeSafeReportReason(reason?: string): string {
 const styles = StyleSheet.create({
   container: { backgroundColor: '#f5f7fa', flex: 1 },
   content: { alignSelf: 'center', flexGrow: 1, justifyContent: 'center', maxWidth: 480, padding: 24, width: '100%' },
-  backButton: { alignSelf: 'flex-start', marginBottom: 28, paddingVertical: 8 },
-  backButtonText: { color: '#385b7c', fontSize: 15, fontWeight: '600' },
   eyebrow: { color: '#58708b', fontSize: 12, fontWeight: '700', letterSpacing: 1.4, marginBottom: 10 },
   title: { color: '#14283f', fontSize: 38, fontWeight: '700', marginBottom: 10 },
   description: { color: '#52677c', fontSize: 16, lineHeight: 24, marginBottom: 24 },
@@ -434,6 +671,8 @@ const styles = StyleSheet.create({
   cardText: { flex: 1 },
   cardTitle: { color: '#14283f', fontSize: 17, fontWeight: '600', marginBottom: 5 },
   body: { color: '#52677c', fontSize: 14, lineHeight: 21 },
+  retryButton: { alignSelf: 'flex-start', marginTop: 8, paddingVertical: 6 },
+  retryButtonText: { color: '#176c9c', fontSize: 14, fontWeight: '700' },
   primaryButton: { alignItems: 'center', backgroundColor: '#176c9c', borderRadius: 12, marginTop: 14, paddingHorizontal: 18, paddingVertical: 16 },
   primaryButtonText: { color: '#ffffff', fontSize: 16, fontWeight: '700' },
   secondaryButton: { alignItems: 'center', backgroundColor: '#e4eef5', borderRadius: 12, marginTop: 10, paddingHorizontal: 18, paddingVertical: 16 },

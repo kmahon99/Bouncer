@@ -38,6 +38,7 @@
       .pill { border-radius: 999px; display: inline-block; font-size: 12px; font-weight: 650; padding: 4px 9px; white-space: nowrap; }
       .green { background: #e1f3e9; color: #17603d; }
       .amber { background: #fff0cc; color: #765100; }
+      .red { background: #ffe3e3; color: #8b1f1f; }
       .gray { background: #edf1f4; color: #4c5d6c; }
       .empty { color: #63778a; padding: 22px 18px; }
       #status { color: #52677b; font-size: 13px; }
@@ -89,6 +90,12 @@
 
       function pill(value, tone) { return `<span class="pill ${tone}">${value}</span>`; }
       function formatTime(value) { return value ? new Date(value).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : '—'; }
+      function formatAge(value) {
+        const timestamp = Date.parse(value ?? '');
+        if (!Number.isFinite(timestamp)) return 'age unavailable';
+        const seconds = Math.max(0, Math.floor((Date.now() - timestamp) / 1000));
+        return seconds < 60 ? `${seconds}s ago` : `${Math.floor(seconds / 60)}m ${seconds % 60}s ago`;
+      }
 
       async function refreshIncidents() {
         const response = await fetch('/api/incidents');
@@ -177,7 +184,8 @@
           const acknowledged = rows.filter((employee) => employee.response === 'acknowledged').length;
           const safe = rows.filter((employee) => employee.safetyReport?.status === 'employee_reported_safe' || employee.managerSafety?.status === 'manager_marked_safe').length;
           const manual = rows.filter((employee) => employee.presence === 'manual-check').length;
-          summary.innerHTML = `<div class="metric"><strong>${rows.length}</strong><span>Active employees</span></div><div class="metric"><strong>${acknowledged} / ${rows.length}</strong><span>Acknowledged</span></div><div class="metric"><strong>${safe} / ${rows.length}</strong><span>Outcomes recorded</span></div><div class="metric"><strong>${manual}</strong><span>Manual check</span></div>`;
+          const notificationFollowUp = rows.filter((employee) => employee.notificationFollowUpRequired).length;
+          summary.innerHTML = `<div class="metric"><strong>${rows.length}</strong><span>Active employees</span></div><div class="metric"><strong>${acknowledged} / ${rows.length}</strong><span>Acknowledged</span></div><div class="metric"><strong>${safe} / ${rows.length}</strong><span>Outcomes recorded</span></div><div class="metric"><strong>${manual}</strong><span>Manual check</span></div><div class="metric"><strong>${notificationFollowUp}</strong><span>Need response</span></div>`;
           title.textContent = `${data.incident.title} · ${data.incident.status}`;
           resolveButton.disabled = data.incident.status !== 'active';
           declareButton.disabled = data.incident.status === 'active';
@@ -191,7 +199,19 @@
                 : employee.safetyReport?.reason
                   ? pill(`Follow-up · ${employee.safetyReport.reason.replaceAll('_', ' ')}`, 'amber')
                   : pill('Follow-up required', 'amber');
-            return `<tr><td>${employee.name}<small>${employee.email}</small></td><td>${employee.response === 'acknowledged' ? pill('Acknowledged', 'green') : pill('Unacknowledged', 'amber')}<small>${formatTime(employee.acknowledgedAt)}</small></td><td>${employee.presence === 'location-received' ? pill('Location received', 'green') : pill('Manual check', 'gray')}</td><td>${accountability}</td><td><button data-safe="${employee.employeeId}" ${employee.managerSafety?.status === 'manager_marked_safe' ? 'disabled' : ''}>Manager mark safe</button></td></tr>`;
+            const response = employee.response === 'acknowledged'
+              ? pill('Acknowledged', 'green')
+              : employee.notificationFollowUpRequired
+                ? pill('Unacknowledged · manual follow-up required', 'red')
+                : pill('Unacknowledged', 'amber');
+            const location = employee.location
+              ? `${pill(employee.locationSource === 'incident_tracking' ? 'Incident-tracking location' : 'Location at acknowledgement', employee.locationSource === 'incident_tracking' ? 'green' : 'gray')}<small>${employee.location.latitude.toFixed(6)}, ${employee.location.longitude.toFixed(6)}</small><small>±${Math.round(employee.location.accuracyMeters)} m · fix ${formatAge(employee.location.capturedAt)} · received ${formatAge(employee.location.receivedAt)}</small>${employee.trackingStatus === 'active' ? pill('Sharing active', 'green') : pill(employee.trackingStatus === 'stopped' ? 'Sharing stopped' : employee.trackingStatus === 'permission_denied' ? 'Sharing unavailable' : 'Sharing not active', 'gray')}`
+              : employee.locationStatus === 'denied'
+                ? pill('Location permission denied', 'gray')
+                : employee.locationStatus === 'unavailable'
+                  ? pill('Location unavailable', 'amber')
+                  : `${pill('No location report', 'gray')}<small>${employee.trackingStatus === 'active' ? 'Sharing active; waiting for first fix' : employee.trackingStatus === 'permission_denied' ? 'Background permission not granted' : employee.trackingStatus === 'stopped' ? 'Sharing stopped' : 'Incident sharing not started'}</small>`;
+            return `<tr><td>${employee.name}<small>${employee.email}</small></td><td>${response}<small>${formatTime(employee.acknowledgedAt)}</small></td><td>${location}</td><td>${accountability}</td><td><button data-safe="${employee.employeeId}" ${employee.managerSafety?.status === 'manager_marked_safe' ? 'disabled' : ''}>Manager mark safe</button></td></tr>`;
           }).join('')}</tbody></table>`;
           content.querySelectorAll('[data-safe]').forEach((button) => button.addEventListener('click', () => markSafe(button.dataset.safe)));
           status.textContent = data.incident.status === 'resolved'

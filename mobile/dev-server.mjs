@@ -3,6 +3,7 @@
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { evaluateAssemblyAreaReport } from './assemblySafety.mjs';
+import { advanceIncidentEscalation } from './incidentEscalation.mjs';
 
 const port = Number(process.env.PORT ?? 3000);
 const devices = new Map();
@@ -33,6 +34,22 @@ const server = createServer(async (request, response) => {
     }
     if (request.method === 'GET' && url.pathname === '/api/employees') {
       return json(response, 200, { employees: employees.filter((employee) => employee.active) });
+    }
+    if (request.method === 'GET' && url.pathname === '/api/incidents/active') {
+      const deviceToken = url.searchParams.get('device');
+      if (!deviceToken || !devices.has(deviceToken)) return json(response, 404, { error: 'Registered device was not found.' });
+      const incident = [...incidents.values()].find((candidate) => candidate.status === 'active');
+      const acknowledgement = incident?.acknowledgements.find((entry) => entry.device === deviceToken);
+      return json(response, 200, {
+        incident: incident ? {
+          id: incident.id,
+          title: incident.title,
+          protocol: incident.protocol,
+          assemblyArea: incident.assemblyArea,
+        } : null,
+        acknowledgedAt: acknowledgement?.acknowledgedAt ?? null,
+        serverNow: new Date().toISOString(),
+      });
     }
     if (request.method === 'POST' && url.pathname === '/api/devices/register') {
       const body = await readJson(request);
@@ -98,6 +115,9 @@ const server = createServer(async (request, response) => {
       if (!pushResult.ok) return json(response, 502, { error: 'Could not send the resolution notification.', details: pushResult.details });
       incident.status = 'resolved';
       incident.resolvedAt = new Date().toISOString();
+      for (const acknowledgement of incident.acknowledgements) {
+        if (acknowledgement.trackingStatus === 'active') acknowledgement.trackingStatus = 'stopped';
+      }
       return json(response, 200, { ok: true, incidentId: id, resolvedAt: incident.resolvedAt, sent: messages.length, expo: pushResult.details });
     }
     const ackMatch = url.pathname.match(/^\/api\/incidents\/([^/]+)\/acknowledge$/);
@@ -117,8 +137,14 @@ const server = createServer(async (request, response) => {
       if (existing >= 0) incident.acknowledgements[existing] = record;
       else incident.acknowledgements.push(record);
       const employeeResponse = incident.employees?.find((entry) => entry.employeeId === record.employeeId);
-      if (employeeResponse) employeeResponse.response = 'acknowledged';
-      return json(response, 200, { ok: true, incidentId: id, acknowledgement: record });
+      if (employeeResponse) {
+        employeeResponse.response = 'acknowledged';
+        if (employeeResponse.notificationFollowUpRequired) {
+          employeeResponse.notificationFollowUpRequired = false;
+          incident.escalation?.events.push({ type: 'acknowledged_after_follow_up', employeeIds: [record.employeeId], at: new Date().toISOString() });
+        }
+      }
+      return json(response, 200, { ok: true, incidentId: id, acknowledgement: record, serverNow: new Date().toISOString() });
     }
     const locationMatch = url.pathname.match(/^\/api\/incidents\/([^/]+)\/location$/);
     if (request.method === 'POST' && locationMatch) {
@@ -126,15 +152,52 @@ const server = createServer(async (request, response) => {
       const id = decodeURIComponent(locationMatch[1]);
       const incident = incidents.get(id);
       if (!incident) return json(response, 404, { error: 'Incident was not found.' });
+      if (incident.status !== 'active') return json(response, 409, { error: 'This incident is no longer active.' });
       const device = body.device ?? null;
       const record = incident.acknowledgements.find((entry) => entry.device === device);
       if (!record) return json(response, 409, { error: 'Acknowledge the incident before updating location.' });
-      record.locationStatus = body.locationStatus ?? 'unavailable';
-      record.location = body.location ?? null;
-      record.locationUpdatedAt = new Date().toISOString();
-      const employeeResponse = incident.employees?.find((entry) => entry.employeeId === record.employeeId);
-      if (employeeResponse) employeeResponse.presence = record.locationStatus === 'available' ? 'location-received' : 'manual-check';
-      return json(response, 200, { ok: true, incidentId: id, locationStatus: record.locationStatus });
+      if (body.trackingStatus !== undefined) {
+        if (!['active', 'stopped', 'permission_denied', 'unavailable'].includes(body.trackingStatus)) {
+          return json(response, 400, { error: 'Location tracking status is invalid.' });
+        }
+        record.trackingStatus = body.trackingStatus;
+      }
+      let locationStatus = record.locationStatus;
+      if (body.locationStatus !== undefined || body.location !== undefined) {
+        locationStatus = body.locationStatus ?? 'unavailable';
+        if (!['available', 'denied', 'unavailable'].includes(locationStatus)) {
+          return json(response, 400, { error: 'Location status is invalid.' });
+        }
+        const receivedAt = new Date().toISOString();
+        if (locationStatus === 'available') {
+          const reportKind = body.reportKind ?? (record.trackingStatus === 'active' ? 'incident_tracking' : 'acknowledgement');
+          if (!['acknowledgement', 'incident_tracking'].includes(reportKind)) {
+            return json(response, 400, { error: 'Location report kind is invalid.' });
+          }
+          const location = body.location;
+          const capturedAt = typeof location?.capturedAt === 'string' ? Date.parse(location.capturedAt) : Number.NaN;
+          if (!Number.isFinite(location?.latitude) || location.latitude < -90 || location.latitude > 90 ||
+              !Number.isFinite(location?.longitude) || location.longitude < -180 || location.longitude > 180 ||
+              !Number.isFinite(location?.accuracyMeters) || location.accuracyMeters < 0 || !Number.isFinite(capturedAt)) {
+            return json(response, 400, { error: 'Location data is invalid.' });
+          }
+          record.location = {
+            latitude: location.latitude,
+            longitude: location.longitude,
+            accuracyMeters: location.accuracyMeters,
+            capturedAt: new Date(capturedAt).toISOString(),
+            receivedAt,
+            source: reportKind,
+          };
+        } else {
+          record.location = null;
+        }
+        record.locationStatus = locationStatus;
+        record.locationUpdatedAt = receivedAt;
+        const employeeResponse = incident.employees?.find((entry) => entry.employeeId === record.employeeId);
+        if (employeeResponse) employeeResponse.presence = locationStatus === 'available' ? 'location-received' : 'manual-check';
+      }
+      return json(response, 200, { ok: true, incidentId: id, locationStatus });
     }
     const reportSafeMatch = url.pathname.match(/^\/api\/incidents\/([^/]+)\/report-safe$/);
     if (request.method === 'POST' && reportSafeMatch) {
@@ -187,7 +250,16 @@ const server = createServer(async (request, response) => {
       const manifest = (incident.employees ?? []).map((entry) => {
         const employee = employees.find((candidate) => candidate.id === entry.employeeId);
         const acknowledgement = incident.acknowledgements.find((candidate) => candidate.employeeId === entry.employeeId);
-        return { ...employee, ...entry, acknowledgedAt: acknowledgement?.acknowledgedAt ?? null, safetyReport: acknowledgement?.safetyReport ?? null };
+        return {
+          ...employee,
+          ...entry,
+          acknowledgedAt: acknowledgement?.acknowledgedAt ?? null,
+          safetyReport: acknowledgement?.safetyReport ?? null,
+          location: acknowledgement?.locationStatus === 'available' ? acknowledgement.location : null,
+          locationSource: acknowledgement?.locationStatus === 'available' ? acknowledgement.location?.source ?? null : null,
+          locationStatus: acknowledgement?.locationStatus ?? 'not_reported',
+          trackingStatus: acknowledgement?.trackingStatus ?? 'not_started',
+        };
       });
       return json(response, 200, { incident: { id: incident.id, title: incident.title, declaredAt: incident.declaredAt, status: incident.status, resolvedAt: incident.resolvedAt ?? null }, manifest });
     }
@@ -200,6 +272,36 @@ const server = createServer(async (request, response) => {
     return json(response, 500, { error: error instanceof Error ? error.message : 'Unexpected server error.' });
   }
 });
+
+const escalationTimer = setInterval(() => {
+  for (const incident of incidents.values()) {
+    const { actions } = advanceIncidentEscalation(incident);
+    for (const action of actions) {
+      const event = { ...action, at: new Date().toISOString(), providerAccepted: null };
+      incident.escalation.events.push(event);
+      if (action.type !== 'retry') continue;
+
+      const eligibleEmployees = new Set(action.employeeIds);
+      const recipients = [...devices.values()].filter((device) => eligibleEmployees.has(device.employeeId));
+      const messages = recipients.map(({ token }) => ({
+        to: token,
+        title: 'Bouncer: incident requires action',
+        body: `${incident.title} is active. Open Bouncer now to acknowledge and follow the instructions.`,
+        sound: 'default',
+        priority: 'high',
+        channelId: 'incidents',
+        data: { action: 'incident', incidentId: incident.id, title: incident.title, protocol: incident.protocol, assemblyArea: incident.assemblyArea },
+      }));
+      if (messages.length === 0) continue;
+
+      void sendPush(messages).then((result) => {
+        event.providerAccepted = result.ok;
+        event.providerResponse = result.details;
+      });
+    }
+  }
+}, 1_000);
+escalationTimer.unref();
 
 server.listen(port, '0.0.0.0', () => {
   console.log(`Bouncer spike server listening on http://0.0.0.0:${port}`);
@@ -233,6 +335,7 @@ function createIncident({ title, protocol, assemblyArea, employees }) {
     status: 'active',
     employees: employees.filter((employee) => employee.active).map((employee) => ({ employeeId: employee.id, response: 'unacknowledged', presence: 'manual-check', managerSafety: null })),
     acknowledgements: [],
+    escalation: { nextStage: 0, events: [] },
   };
 }
 

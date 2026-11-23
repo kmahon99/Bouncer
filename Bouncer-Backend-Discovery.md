@@ -34,7 +34,7 @@ Firestore can secure data using Firebase Authentication-aware Security Rules and
 
 ## Suggested pilot architecture
 
-1. **Supabase Auth** identifies the account. Bouncer tables separately map auth users to customer membership, employee records, and roles such as incident manager or standard employee.
+1. **Supabase Auth** identifies the account. Bouncer tables separately map auth users to customer membership and employee records. The MVP domain model has one `admin` membership role and one `employee` role; policy publication is a separate permission assigned to the designated policy owner for a workplace. Support identities are separate from customer memberships and grant no customer access by themselves. See [organization/site domain model](docs/ORGANIZATION-SITE-DOMAIN.md).
 2. **Postgres** stores customers, workplaces, employees, memberships, device installations, incident types, versioned protocols, incidents, incident roster snapshots, delivery attempts, acknowledgements, one-time location observations, manual safety outcomes, and an append-only incident event log.
 3. **Edge Functions** perform privileged operations: onboarding, incident declare/resolve, device registration, acknowledgement, location submission, and marking an employee safe. Enforce authorization on the server and in database policies.
 4. **Notification outbox and worker** separate recording an incident from attempting delivery. Persist each device attempt and provider ticket, then retry eligible unacknowledged devices idempotently. Do not treat provider acceptance as device receipt or employee acknowledgement.

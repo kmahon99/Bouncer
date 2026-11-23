@@ -1,8 +1,8 @@
 # Office evacuation incident state model
 
 **Status:** Product decisions recorded; implementation contract still requires technical and operational validation  
-**Version:** 0.2  
-**Updated:** 3 November 2026  
+**Version:** 0.3
+**Updated:** 11 November 2026
 **Backlog:** [BOU-001](PRODUCT-BACKLOG.md#bou-001--define-the-office-evacuation-journey)
 
 This draft separates incident lifecycle, device delivery, employee response, location evidence, procedure progress, and human accountability. A single label such as “safe” or “present” must not stand in for several of these facts. The model captures the agreed office fire-evacuation direction while leaving safety decisions that still need product-owner input open.
@@ -20,6 +20,8 @@ This draft separates incident lifecycle, device delivery, employee response, loc
 - Off-site phone evidence never auto-excludes a person; the person remains in the roster until management records an outcome.
 - Resolution requires an outcome for every roster member and a separate manager confirmation that the hazard is cleared.
 - Abort is a distinct terminal outcome: notify phones that the incident has ended and employees may continue as before, stop incident location/notification retries, and immediately dispatch work-device release commands. Dispatch is not proof of device receipt or release.
+- Notification non-response follows a finite escalation schedule: immediate attempt, retry at 30 and 90 seconds, then a manual follow-up flag at two minutes. Acknowledgement is server-confirmed; silence and provider acceptance are not acknowledgement. The times are initial office-exercise defaults, not emergency guarantees.
+- A verified, recent managed-network association can be strong evidence that a device is connected through the site's network. It does not establish employee presence or safety. App-reported SSID/BSSID is a separate, weaker claim; keep network and GPS provenance/freshness independent.
 - Incident terminal state and per-device command delivery/release state are separate. A disconnected laptop may not receive a release immediately; show that failure and preserve an authorized recovery path.
 
 ## Independent state dimensions
@@ -29,8 +31,10 @@ This draft separates incident lifecycle, device delivery, employee response, loc
 | Incident lifecycle | `active`, `resolved`, `aborted` | Site-level state. `resolved` records a human hazard-clearance decision. `aborted` records cancellation of a mistaken incident; it is not equivalent to hazard clearance. Both are terminal for that incident. |
 | Device delivery | `queued`, `provider_accepted`, `device_receipt_reported`, `failed`, `unreachable` | Per registered phone or Windows device. Provider acceptance is not handset receipt or employee response. |
 | Employee response | `unacknowledged`, `acknowledged` | Per employee and incident. Acknowledgement records receipt/response only. The service records the server receipt time; a locally queued acknowledgement is pending until confirmed. |
+| Notification escalation | `initial_attempt`, `retry_2`, `retry_3`, `manual_follow_up_required`, `stopped` | Per employee and incident. Initial prompt is immediate; retry at 30 and 90 seconds while not acknowledged; flag manual follow-up at two minutes. Acknowledgement stops future retries and clears only the notification non-response flag; it does not satisfy evacuation accountability. Abort/resolution stops retries. Record each attempt and provider outcome without calling it handset receipt. |
 | Location permission | `not_requested`, `granted`, `denied`, `revoked`, `services_disabled`, `unknown` | Per phone. This never gates the incident-only screen or acknowledgement. Notification permission is its own device setting. |
 | Presence observation | `on_site`, `off_site`, `unknown` | A derived, source-labeled observation with observed time, accuracy/confidence, and source (`phone` or `company_device`). Do not turn `off_site` into an automatic roster exclusion. |
+| Network attachment evidence | `site_network_reported`, `site_network_verified`, `not_on_site_network`, `unknown` | Device-level signal. Verified only from an authenticated, configured managed-network integration with site/AP mapping and fresh association data. A client-reported network name is not verified; none of these values proves the employee is physically with the device. |
 | Location freshness | `current`, `stale`, `unavailable` | Derived from the last observation and a threshold still to be selected. Keep the last evidence timestamp, but do not display stale coordinates as current. |
 | Procedure/accountability | `follow_up_required`, `employee_reported_safe`, `manager_marked_safe`, `manager_exception` | Per roster member. Employee report is stored with fresh assembly-area evidence and remains distinguishable from a manager's judgement. Manager outcomes record actor, time, and basis; exceptions also require a reason. |
 | Laptop restriction/release | `not_targeted`, `command_pending`, `device_acknowledged`, `command_failed`, `release_pending`, `released`, `release_failed` | Per managed Windows device. Does not establish employee presence or safety. The product must not claim the overlay is a secure OS lock. |
@@ -43,6 +47,7 @@ The interface may combine facts into readable labels (for example, **Acknowledge
 |---|---|---|---|---|
 | No incident | Declare evacuation | Authenticated, authorized manager; correct customer/site; published policy selected; explicit confirmation | `active` | Snapshot site, policy version, roster, actor, and time. Queue prompts for every registered employee device and applicable restriction commands. |
 | `active` | Receive delivery/ack/location/procedure event | Event authenticated, scoped to this incident/device/person, valid and not stale/replayed | `active` | Append evidence with source and timestamp; update the corresponding independent projection only. |
+| `active` | Retry due / manual-follow-up threshold due | No server-confirmed acknowledgement for the employee; incident remains active | `active` | Attempt the scheduled retry at 30/90 seconds, or record `manual_follow_up_required` at 2 minutes. Scope retries to that employee's registered devices, record each provider response, and never claim it was received. Acknowledgement prevents future retries. |
 | `active` | Employee presses **Report safe** | Employee acknowledged; permission granted; fresh fix; accuracy bounds wholly within configured assembly area | `active` | Record `employee_reported_safe` with source, time, accuracy and area check. If check fails or is uncertain, retain follow-up and explain why. |
 | `active` | Manager marks person safe / records exception | Authorized manager; person is in roster; basis recorded; exception has reason | `active` | Record manager, time, and basis. Do not rewrite delivery, acknowledgement, or location history. |
 | `active` | Resolve | Authorized manager; every roster member has employee-reported-safe, manager-marked-safe, or manager-exception outcome; manager confirms hazard cleared | `resolved` | Record actor/time and per-person outcomes. Stop location collection and dispatch phone end-state and laptop release commands; track actual device delivery/release separately. |
@@ -130,6 +135,7 @@ These are the first deterministic domain tests for the implementation slice. The
 | Resolve with recorded conditions | Each roster member has employee-reported-safe, manager-marked-safe, or manager-exception outcome and manager confirms hazard clear | Resolve records actor/time, stops location collection, and dispatches phone end-state and device release without claiming devices received them. |
 | Abort separately from resolve | Manager cancels a mistaken active incident | Record `aborted`, not `resolved`; notify phones that the incident ended and normal activity may resume, stop location/retries, and immediately dispatch release commands. Track delivery separately. |
 | Ignore terminal/late events | Incident is resolved/aborted and a delayed location or command event arrives | Do not reopen the incident or present the event as current; record/reject according to the audit policy. |
+| Escalate no acknowledgement | Employee has not acknowledged at 30, 90, or 120 seconds | Send retries only at 30/90 seconds, then show **Manual follow-up required** at two minutes. A later acknowledgement stops new retries and clears this notification flag, but the evacuation outcome remains outstanding until separately recorded. |
 
 TDD order for the code slice: add failing tests for orthogonal state updates and lifecycle guards; implement pure deterministic domain functions; add server integration tests for authorization, tenant/site scope, idempotency, and audit persistence before connecting Android or Windows transports. Platform behavior such as push delivery, GPS accuracy, app suspension, and softlock release requires separate device/system testing.
 

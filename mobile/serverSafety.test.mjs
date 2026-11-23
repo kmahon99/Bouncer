@@ -54,11 +54,80 @@ test('local incident service records only accepted employee safe reports and exp
   assert.equal(createResponse.status, 201);
   const { incidentId } = await createResponse.json();
 
+  const activeResponse = await fetch(`${serverUrl}/api/incidents/active?device=${encodeURIComponent(employeeDevice)}`);
+  const activeBody = await activeResponse.json();
+  assert.equal(activeBody.incident.id, incidentId);
+  assert.equal(activeBody.acknowledgedAt, null);
+  assert.equal(typeof activeBody.serverNow, 'string');
+
+  const acknowledgedAt = new Date().toISOString();
   const acknowledgeResponse = await fetch(`${serverUrl}/api/incidents/${incidentId}/acknowledge`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ device: employeeDevice, acknowledgedAt: new Date().toISOString() }),
+    body: JSON.stringify({ device: employeeDevice, acknowledgedAt }),
   });
   assert.equal(acknowledgeResponse.status, 200);
+  const acknowledgementBody = await acknowledgeResponse.json();
+  assert.equal(typeof acknowledgementBody.serverNow, 'string');
+
+  const initialLocation = {
+    latitude: center.latitude,
+    longitude: center.longitude,
+    accuracyMeters: 12,
+    capturedAt: new Date().toISOString(),
+  };
+  const initialLocationResponse = await fetch(`${serverUrl}/api/incidents/${incidentId}/location`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ device: employeeDevice, locationStatus: 'available', location: initialLocation, reportKind: 'acknowledgement' }),
+  });
+  assert.equal(initialLocationResponse.status, 200);
+  const initialLocationManifest = await (await fetch(`${serverUrl}/api/incidents/${incidentId}/manifest`)).json();
+  assert.equal(initialLocationManifest.manifest[0].locationSource, 'acknowledgement');
+
+  const activeAfterAck = await fetch(`${serverUrl}/api/incidents/active?device=${encodeURIComponent(employeeDevice)}`);
+  const activeAfterAckBody = await activeAfterAck.json();
+  assert.equal(activeAfterAckBody.acknowledgedAt, acknowledgedAt);
+
+  const trackingStart = await fetch(`${serverUrl}/api/incidents/${incidentId}/location`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ device: employeeDevice, trackingStatus: 'active' }),
+  });
+  assert.equal(trackingStart.status, 200);
+
+  const deniedTracking = await fetch(`${serverUrl}/api/incidents/${incidentId}/location`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ device: employeeDevice, trackingStatus: 'permission_denied' }),
+  });
+  assert.equal(deniedTracking.status, 200);
+  const deniedTrackingManifest = await (await fetch(`${serverUrl}/api/incidents/${incidentId}/manifest`)).json();
+  assert.equal(deniedTrackingManifest.manifest[0].locationSource, 'acknowledgement');
+  assert.equal(deniedTrackingManifest.manifest[0].trackingStatus, 'permission_denied');
+  const trackingRestart = await fetch(`${serverUrl}/api/incidents/${incidentId}/location`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ device: employeeDevice, trackingStatus: 'active' }),
+  });
+  assert.equal(trackingRestart.status, 200);
+
+  const latestLocation = {
+    latitude: center.latitude + 0.0001,
+    longitude: center.longitude - 0.0001,
+    accuracyMeters: 6,
+    capturedAt: new Date().toISOString(),
+  };
+  const locationResponse = await fetch(`${serverUrl}/api/incidents/${incidentId}/location`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ device: employeeDevice, locationStatus: 'available', location: latestLocation, reportKind: 'incident_tracking' }),
+  });
+  assert.equal(locationResponse.status, 200);
+  const locationManifestResponse = await fetch(`${serverUrl}/api/incidents/${incidentId}/manifest`);
+  const locationManifest = await locationManifestResponse.json();
+  assert.deepEqual(locationManifest.manifest[0].location, {
+    ...latestLocation,
+    receivedAt: locationManifest.manifest[0].location.receivedAt,
+    source: 'incident_tracking',
+  });
+  assert.equal(Number.isFinite(Date.parse(locationManifest.manifest[0].location.receivedAt)), true);
+  assert.equal(locationManifest.manifest[0].trackingStatus, 'active');
+  assert.equal(locationManifest.manifest[0].locationSource, 'incident_tracking');
 
   const reportResponse = await fetch(`${serverUrl}/api/incidents/${incidentId}/report-safe`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -107,4 +176,16 @@ test('local incident service records only accepted employee safe reports and exp
     { status: noPermissionBody.report.status, reason: noPermissionBody.report.reason },
     { status: 'not_confirmed', reason: 'location_unavailable' },
   );
+
+  const resolveResponse = await fetch(`${serverUrl}/api/incidents/${incidentId}/resolve`, { method: 'POST' });
+  assert.equal(resolveResponse.status, 200);
+  const resolvedManifestResponse = await fetch(`${serverUrl}/api/incidents/${incidentId}/manifest`);
+  const resolvedManifest = await resolvedManifestResponse.json();
+  assert.equal(resolvedManifest.manifest[0].trackingStatus, 'stopped');
+  assert.equal(resolvedManifest.manifest[0].location.latitude, latestLocation.latitude);
+  const lateLocationResponse = await fetch(`${serverUrl}/api/incidents/${incidentId}/location`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ device: employeeDevice, locationStatus: 'available', location: latestLocation }),
+  });
+  assert.equal(lateLocationResponse.status, 409);
 });

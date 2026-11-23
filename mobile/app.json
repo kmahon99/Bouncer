@@ -30,7 +30,17 @@
         {
           "defaultChannel": "incidents"
         }
-      ]
+      ],
+      [
+        "expo-location",
+        {
+          "locationWhenInUsePermission": "Allow Bouncer to use your location for incident response.",
+          "locationAlwaysAndWhenInUsePermission": "Allow Bouncer to share your location only during an active incident so management can account for you.",
+          "isAndroidBackgroundLocationEnabled": true,
+          "isAndroidForegroundServiceEnabled": true
+        }
+      ],
+      "expo-secure-store"
     ],
     "extra": {
       "eas": {
