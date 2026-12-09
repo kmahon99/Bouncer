@@ -2,19 +2,28 @@ project_id = "bouncer"
 
 [api]
 enabled = true
-port = 54321
+port = 54521
 schemas = ["public", "graphql_public"]
 extra_search_path = ["public", "extensions"]
 max_rows = 1000
 
 [db]
-port = 54322
-shadow_port = 54320
+port = 54522
+shadow_port = 54520
 major_version = 17
 
 [studio]
 enabled = true
-port = 54323
+port = 54523
+
+[local_smtp]
+enabled = true
+port = 54524
+smtp_port = 54525
+pop3_port = 54526
+
+[edge_runtime]
+inspector_port = 54527
 
 [auth]
 enabled = true
@@ -23,7 +32,13 @@ additional_redirect_urls = ["http://127.0.0.1:3000", "bouncer://auth/callback"]
 enable_signup = false
 
 [auth.email]
-enable_signup = false
+enabled = true
 double_confirm_changes = true
 enable_confirmations = true
+
+[functions.dispatch-incident-push]
+verify_jwt = true
+
+[functions.workstation-check-in]
+verify_jwt = false
 

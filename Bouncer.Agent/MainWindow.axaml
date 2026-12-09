@@ -1,19 +1,43 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         x:Class="Bouncer.MainWindow"
-        Title="Bouncer">
+        Title="Bouncer workstation enrollment"
+        Width="560"
+        Height="690"
+        MinWidth="500"
+        MinHeight="620"
+        WindowStartupLocation="CenterScreen">
 
-    <Grid HorizontalAlignment="Stretch"
-          VerticalAlignment="Stretch">
+    <ScrollViewer>
+        <StackPanel Margin="28" Spacing="14">
+            <TextBlock Text="Bouncer workstation enrollment" FontSize="26" FontWeight="Bold" />
+            <TextBlock Text="Sign in with your Bouncer employee account to request enrollment of this company workstation." TextWrapping="Wrap" />
 
-        <TextBlock Text="🚨 FIRE ALARM&#10;&#10;EVACUATE IMMEDIATELY"
-                   Foreground="White"
-                   FontSize="48"
-                   HorizontalAlignment="Center"
-                   VerticalAlignment="Center"
-                   TextAlignment="Center"
-                   Background="Red"/>
+            <TextBlock Text="Supabase project URL" FontWeight="SemiBold" />
+            <TextBox x:Name="SupabaseUrlBox" Watermark="https://your-project.supabase.co" />
 
-    </Grid>
+            <TextBlock Text="Supabase publishable key" FontWeight="SemiBold" />
+            <TextBox x:Name="PublishableKeyBox" Watermark="Public project key" />
 
+            <TextBlock Text="Employee email" FontWeight="SemiBold" />
+            <TextBox x:Name="EmailBox" Watermark="name@company.com" />
+
+            <TextBlock Text="Password" FontWeight="SemiBold" />
+            <TextBox x:Name="PasswordBox" PasswordChar="●" Watermark="Bouncer account password" />
+
+            <TextBlock Text="Workstation name" FontWeight="SemiBold" />
+            <TextBox x:Name="DeviceNameBox" IsReadOnly="True" />
+
+            <Button x:Name="RequestButton" Content="Sign in and check enrollment status" Click="OnRequestEnrollmentClick" HorizontalAlignment="Left" Padding="18,10" />
+            <Button x:Name="RotateCredentialButton" Content="Rotate workstation credential" Click="OnRotateCredentialClick" HorizontalAlignment="Left" Padding="18,10" IsVisible="False" />
+            <TextBlock x:Name="StatusText" TextWrapping="Wrap" MinHeight="44" />
+
+            <Border Padding="14" CornerRadius="6" Background="#FFF4E5">
+                <TextBlock TextWrapping="Wrap"
+                           Text="This app can submit a workstation for site-admin review and check in after approval. It does not connect to incident commands or apply a company-device restriction. Use the approved fire procedures for emergencies." />
+            </Border>
+
+            <TextBlock Text="Configuration may be prefilled from BOUNCER_SUPABASE_URL and BOUNCER_SUPABASE_PUBLISHABLE_KEY. Never enter a service-role key here. The public project key is not an employee password." TextWrapping="Wrap" FontSize="12" />
+        </StackPanel>
+    </ScrollViewer>
 </Window>

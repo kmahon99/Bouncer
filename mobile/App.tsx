@@ -10,18 +10,23 @@ import { AppState, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput,
 import { evaluateAssemblyAreaReport, type AssemblyArea } from './assemblySafety.mjs';
 import { getFreshLocation } from './freshLocation.mjs';
 import { createIncidentSessionStore, getActiveIncident, normalizeApiUrl, postIncidentAcknowledgement } from './incidentSession.mjs';
+import { createEmployeeDeviceRegistrar, resolveSupabaseUrlForDevice } from './employeeDeviceRegistration.mjs';
+import { getSupabaseTerminalAction, normalizeEmployeeIncident, normalizeEmployeeIncidents } from './supabaseEmployeeIncident.mjs';
 import { isIncidentLocationTaskRunning, startIncidentLocationTask, stopIncidentLocationTask } from './incidentLocationTask';
 
 type Incident = {
   id: string;
+  workplaceId?: string | null;
   title: string;
   protocol: string;
   assemblyArea: AssemblyArea | null;
+  source?: 'local' | 'supabase';
+  acknowledgedAt?: string | null;
 };
 
 type LocationState = 'waiting' | 'not_requested' | 'permission' | 'reading' | 'ready' | 'denied' | 'error';
 type SafeReportState = 'not_reported' | 'checking' | 'sending' | 'reported' | 'not_confirmed';
-type AcknowledgementState = 'pending' | 'confirmed' | 'failed';
+type AcknowledgementState = 'required' | 'pending' | 'confirmed' | 'failed';
 type TrackingState = 'not_started' | 'starting' | 'active' | 'permission_denied' | 'stopped' | 'error';
 
 Notifications.setNotificationHandler({
@@ -43,8 +48,13 @@ export default function App() {
   const [sessionRestored, setSessionRestored] = useState(false);
   const [activeIncidentChecked, setActiveIncidentChecked] = useState(false);
   const [pushStatus, setPushStatus] = useState('Restoring saved device setup…');
+  const [employeeEmail, setEmployeeEmail] = useState('');
+  const [employeePassword, setEmployeePassword] = useState('');
+  const [companyEmployeeLinked, setCompanyEmployeeLinked] = useState(false);
+  const [companyDeviceStatus, setCompanyDeviceStatus] = useState('This phone is not linked to an employee account in Supabase.');
   const [busy, setBusy] = useState(false);
   const [incident, setIncident] = useState<Incident | null>(null);
+  const [activeIncidentChoices, setActiveIncidentChoices] = useState<Incident[]>([]);
   const [resolvedNotice, setResolvedNotice] = useState<string | null>(null);
   const [acknowledgementState, setAcknowledgementState] = useState<AcknowledgementState>('pending');
   const [acknowledgementError, setAcknowledgementError] = useState<string | null>(null);
@@ -60,6 +70,7 @@ export default function App() {
   const handledIncidentIds = useRef(new Set<string>());
   const activeIncidentRef = useRef<Incident | null>(null);
   const serverClockOffsetMs = useRef(0);
+  const employeeRegistrar = useRef<ReturnType<typeof createEmployeeDeviceRegistrar> | null>(null);
 
   const normalizedApiUrl = normalizeApiUrl(apiUrl);
   const projectId = Constants.easConfig?.projectId ?? Constants.expoConfig?.extra?.eas?.projectId;
@@ -68,20 +79,59 @@ export default function App() {
 
   useEffect(() => {
     let active = true;
-    void incidentSessionStore.load(process.env.EXPO_PUBLIC_API_URL ?? '').then((session) => {
-      if (!active) return;
-      setApiUrl(session.apiUrl);
-      setPushToken(session.pushToken);
-      setPushStatus(session.pushToken
-        ? 'Saved device setup restored. Re-register if the local server was restarted.'
-        : 'Notifications are not registered.');
-      setSessionRestored(true);
-    }).catch((error) => {
-      if (!active) return;
-      setPushStatus(`Saved device setup could not be restored. Register again. ${error instanceof Error ? error.message : ''}`.trim());
-      setApiUrl(process.env.EXPO_PUBLIC_API_URL ?? '');
-      setSessionRestored(true);
-    });
+    void (async () => {
+      try {
+        const session = await incidentSessionStore.load(process.env.EXPO_PUBLIC_API_URL ?? '');
+        if (!active) return;
+        setApiUrl(session.apiUrl);
+        setPushToken(session.pushToken);
+        setPushStatus(session.pushToken
+          ? 'Saved device setup restored. Re-register if the local server was restarted.'
+          : 'Notifications are not registered.');
+
+        if (session.apiUrl && session.pushToken) {
+          try {
+            const localUrl = normalizeApiUrl(session.apiUrl);
+            const configResponse = await fetch(`${localUrl}/api/admin/config`, { cache: 'no-store' });
+            const config = await configResponse.json();
+            if (configResponse.ok && config.enabled) {
+              const registrar = createEmployeeDeviceRegistrar({
+                url: resolveSupabaseUrlForDevice(config.url, localUrl),
+                publicKey: config.publicKey,
+                sessionStore: SecureStore,
+              });
+              const identity = await registrar.loadSession();
+              if (identity) {
+                employeeRegistrar.current = registrar;
+                try {
+                  await registrar.registerDevice({
+                    expoPushToken: session.pushToken,
+                    platform: Platform.OS,
+                    deviceName: Constants.deviceName ?? 'Android phone',
+                  });
+                } catch (error) {
+                  if (active) setCompanyDeviceStatus(`Employee session restored, but phone registration needs attention. ${error instanceof Error ? error.message : ''}`.trim());
+                }
+                if (!active) return;
+                setEmployeeEmail(identity.email);
+                setCompanyEmployeeLinked(true);
+                setCompanyDeviceStatus((current) => current.startsWith('Employee session restored,')
+                  ? current
+                  : `Linked to ${identity.email || 'the signed-in employee'} in Supabase.`);
+              }
+            }
+          } catch (error) {
+            if (active) setCompanyDeviceStatus(`Saved employee session could not be restored. ${error instanceof Error ? error.message : ''}`.trim());
+          }
+        }
+        if (active) setSessionRestored(true);
+      } catch (error) {
+        if (!active) return;
+        setPushStatus(`Saved device setup could not be restored. Register again. ${error instanceof Error ? error.message : ''}`.trim());
+        setApiUrl(process.env.EXPO_PUBLIC_API_URL ?? '');
+        setSessionRestored(true);
+      }
+    })();
     return () => { active = false; };
   }, []);
 
@@ -102,6 +152,7 @@ export default function App() {
   const handleIncidentOpen = useCallback(async (incoming: Incident, existingAcknowledgedAt: string | null = null, serverNow: string | null = null) => {
     setResolvedNotice(null);
     setIncident(incoming);
+    setActiveIncidentChoices([]);
     setAcknowledgementState('pending');
     setAcknowledgementError(null);
     setAcknowledgedAt(null);
@@ -120,7 +171,16 @@ export default function App() {
       setAcknowledgementState('confirmed');
       setAcknowledgedAt(Date.parse(existingAcknowledgedAt));
       setLocationState('not_requested');
-      setTrackingState(await isIncidentLocationTaskRunning(incoming.id) ? 'active' : 'not_started');
+      setTrackingState(incoming.source === 'supabase'
+        ? 'not_started'
+        : await isIncidentLocationTaskRunning(incoming.id) ? 'active' : 'not_started');
+      return;
+    }
+
+    if (incoming.source === 'supabase') {
+      setAcknowledgementState('required');
+      setLocationState('not_requested');
+      setTrackingState('not_started');
       return;
     }
 
@@ -177,6 +237,19 @@ export default function App() {
     if (!incident) return;
     setAcknowledgementState('pending');
     setAcknowledgementError(null);
+    if (incident.source === 'supabase') {
+      try {
+        if (!employeeRegistrar.current) throw new Error('Sign in with the linked employee account again.');
+        const confirmedAt = await employeeRegistrar.current.acknowledgeIncident(incident.id);
+        setAcknowledgementState('confirmed');
+        setAcknowledgementError(null);
+        setAcknowledgedAt(Date.parse(confirmedAt));
+      } catch (error) {
+        setAcknowledgementState('failed');
+        setAcknowledgementError(`Bouncer could not confirm your acknowledgement. Tell management so they can account for you. ${error instanceof Error ? error.message : ''}`);
+      }
+      return;
+    }
     const acknowledgement = await postIncidentAcknowledgement({
       apiUrl: normalizedApiUrl,
       incidentId: incident.id,
@@ -195,6 +268,21 @@ export default function App() {
       if (Number.isFinite(acknowledgedServerNow)) serverClockOffsetMs.current = acknowledgedServerNow - Date.now();
     }
     setLocationState('not_requested');
+  };
+
+  const acknowledgeCurrentIncident = async () => {
+    if (!incident || incident.source !== 'supabase' || acknowledgementState !== 'required') return;
+    setAcknowledgementState('pending');
+    setAcknowledgementError(null);
+    try {
+      if (!employeeRegistrar.current) throw new Error('The signed-in employee session is unavailable. Sign in again or tell management.');
+      const confirmedAt = await employeeRegistrar.current.acknowledgeIncident(incident.id);
+      setAcknowledgementState('confirmed');
+      setAcknowledgedAt(Date.parse(confirmedAt));
+    } catch (error) {
+      setAcknowledgementState('failed');
+      setAcknowledgementError(`Your instructions are available, but Bouncer could not confirm your acknowledgement. Tell management so they can account for you. ${error instanceof Error ? error.message : ''}`);
+    }
   };
 
   const enableIncidentLocation = async () => {
@@ -235,6 +323,46 @@ export default function App() {
   const openIncidentData = useCallback((data: Record<string, unknown> | undefined) => {
     if (!data || typeof data.incidentId !== 'string') return;
     const incidentId = data.incidentId;
+    if (data.source === 'supabase') {
+      void (async () => {
+        try {
+          if (!employeeRegistrar.current) throw new Error('Your linked employee account could not be restored. Open Bouncer again or tell management.');
+          const active = normalizeEmployeeIncidents(await employeeRegistrar.current.getActiveIncidents());
+          const match = active.find((item) => item.id === incidentId);
+          const terminalAction = getSupabaseTerminalAction(data);
+          if (terminalAction && !match) {
+            const current = activeIncidentRef.current;
+            if (!current || (current.source === 'supabase' && current.id === incidentId)) {
+              if (current?.id === incidentId) {
+                setIncident(null);
+                setTrackingState('stopped');
+                setTrackingMessage('This incident has ended. Follow any further on-site instructions.');
+                void stopIncidentLocationTask(incidentId, normalizedApiUrl, pushToken);
+                handledIncidentIds.current.delete(incidentId);
+              }
+              setResolvedNotice(terminalAction === 'aborted'
+                ? 'Management cancelled this incident. Follow any on-site instructions.'
+                : 'Management ended this incident after assessing the hazard. Follow any on-site instructions.');
+            }
+            if (active.length > 1) setActiveIncidentChoices(active);
+            else if (active.length === 1) {
+              setActiveIncidentChoices([]);
+              const next = active[0];
+              handledIncidentIds.current.add(next.id);
+              await handleIncidentOpen(next, next.acknowledgedAt);
+            }
+            return;
+          }
+          if (!match) throw new Error('This incident is no longer active for your account. Follow any instructions already received and contact management.');
+          if (handledIncidentIds.current.has(match.id)) return;
+          handledIncidentIds.current.add(match.id);
+          await handleIncidentOpen(match, match.acknowledgedAt);
+        } catch (error) {
+          setPushStatus(`Could not load the incident from Bouncer. ${error instanceof Error ? error.message : ''}`.trim());
+        }
+      })();
+      return;
+    }
     if (data.action === 'resolved') {
       if (!activeIncidentRef.current || activeIncidentRef.current.id === incidentId) {
         setIncident(null);
@@ -273,6 +401,37 @@ export default function App() {
 
     setActiveIncidentChecked(false);
     const incidentAtRequestStart = activeIncidentRef.current?.id ?? null;
+    if (employeeRegistrar.current) {
+      try {
+        const active = normalizeEmployeeIncidents(await employeeRegistrar.current.getActiveIncidents());
+        const current = activeIncidentRef.current;
+        if (active.length === 0) {
+          setActiveIncidentChoices([]);
+          if (current?.source === 'supabase' && current.id === incidentAtRequestStart) {
+            setIncident(null);
+            setTrackingState('stopped');
+            setResolvedNotice(`${current.title} is no longer active on the server. Check with management if you need help.`);
+            handledIncidentIds.current.delete(current.id);
+          }
+        } else if (active.length > 1 && !active.some((item) => item.id === current?.id)) {
+          setIncident(null);
+          setActiveIncidentChoices(active);
+        } else {
+          setActiveIncidentChoices([]);
+          const selected = active.find((item) => item.id === current?.id) ?? active[0];
+          if (!handledIncidentIds.current.has(selected.id)) {
+            handledIncidentIds.current.add(selected.id);
+            await handleIncidentOpen(selected, selected.acknowledgedAt);
+          }
+        }
+        setActiveIncidentChecked(true);
+        return;
+      } catch (error) {
+        setPushStatus(`Could not check your active Bouncer incident. ${error instanceof Error ? error.message : ''}`.trim());
+        setActiveIncidentChecked(true);
+        return;
+      }
+    }
     const result = await getActiveIncident({ apiUrl: normalizedApiUrl, device: pushToken });
     if (!result.ok) {
       setPushStatus(`Could not check for an active incident. ${result.error}`);
@@ -399,6 +558,65 @@ export default function App() {
     }
   };
 
+  const linkCompanyEmployee = async () => {
+    if (!normalizedApiUrl || !pushToken) {
+      setCompanyDeviceStatus('Set up incident notifications first so this phone has a push token to register.');
+      return;
+    }
+    if (Platform.OS !== 'android') {
+      setCompanyDeviceStatus('Company device linking is available for Android in this MVP slice.');
+      return;
+    }
+    setBusy(true);
+    setCompanyDeviceStatus('Signing in and linking this phone to the employee account…');
+    try {
+      const configResponse = await fetch(`${normalizedApiUrl}/api/admin/config`, { cache: 'no-store' });
+      const config = await configResponse.json();
+      if (!configResponse.ok || !config.enabled) throw new Error('Supabase sign-in is not configured on the local server.');
+      const registrar = createEmployeeDeviceRegistrar({
+        url: resolveSupabaseUrlForDevice(config.url, normalizedApiUrl),
+        publicKey: config.publicKey,
+        sessionStore: SecureStore,
+      });
+      employeeRegistrar.current = registrar;
+      let identity = await registrar.loadSession();
+      if (!identity) {
+        identity = await registrar.signIn({ email: employeeEmail, password: employeePassword });
+      }
+      await registrar.registerDevice({
+        expoPushToken: pushToken,
+        platform: Platform.OS,
+        deviceName: Constants.deviceName ?? 'Android phone',
+      });
+      setEmployeeEmail(identity.email);
+      setEmployeePassword('');
+      setCompanyEmployeeLinked(true);
+      setCompanyDeviceStatus(`Linked to ${identity.email || 'the signed-in employee'} in Supabase. Active incidents will appear here when available.`);
+      void refreshActiveIncident();
+    } catch (error) {
+      setCompanyDeviceStatus(error instanceof Error ? error.message : 'Could not link this phone to the employee account.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const unlinkCompanyEmployee = async () => {
+    if (!employeeRegistrar.current || !pushToken) return;
+    setBusy(true);
+    setCompanyDeviceStatus('Revoking this phone registration and signing out…');
+    try {
+      await employeeRegistrar.current.signOut({ expoPushToken: pushToken });
+      employeeRegistrar.current = null;
+      setCompanyEmployeeLinked(false);
+      setEmployeeEmail('');
+      setCompanyDeviceStatus('Signed out. This phone registration is inactive for future incident delivery.');
+    } catch (error) {
+      setCompanyDeviceStatus(error instanceof Error ? error.message : 'Could not revoke this phone registration.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const reportSafe = async () => {
     if (!incident || safeReportState === 'checking' || safeReportState === 'sending') return;
     if (!normalizedApiUrl) {
@@ -498,6 +716,33 @@ export default function App() {
     }
   };
 
+  const selectActiveIncident = async (selected: Incident) => {
+    handledIncidentIds.current.add(selected.id);
+    await handleIncidentOpen(selected, selected.acknowledgedAt);
+  };
+
+  if (activeIncidentChoices.length > 1 && !incident) {
+    return (
+      <View style={styles.container}>
+        <StatusBar style="dark" />
+        <ScrollView contentContainerStyle={styles.content}>
+          <Text style={styles.eyebrow}>ACTIVE INCIDENTS</Text>
+          <Text style={styles.title}>Choose an incident</Text>
+          <Text style={styles.body}>You have more than one active incident assigned to your employee account. Open each relevant instruction set and contact management if these incidents overlap.</Text>
+          {activeIncidentChoices.map((item) => (
+            <Pressable key={item.id} accessibilityRole="button" onPress={() => void selectActiveIncident(item)} style={styles.readyCard}>
+              <View style={styles.indicator} />
+              <View style={styles.cardText}>
+                <Text style={styles.cardTitle}>{item.title}</Text>
+                <Text style={styles.body}>{item.protocol}</Text>
+              </View>
+            </Pressable>
+          ))}
+        </ScrollView>
+      </View>
+    );
+  }
+
   if (incident) {
     return (
       <View style={styles.container}>
@@ -509,16 +754,23 @@ export default function App() {
             <View style={styles.indicator} />
             <View style={styles.cardText}>
               <Text style={styles.cardTitle}>
-                {acknowledgementState === 'confirmed' ? 'Acknowledged' : acknowledgementState === 'pending' ? 'Sending acknowledgement…' : 'Acknowledgement not confirmed'}
+                {acknowledgementState === 'required' ? 'Action required' : acknowledgementState === 'confirmed' ? 'Acknowledged' : acknowledgementState === 'pending' ? 'Sending acknowledgement…' : 'Acknowledgement not confirmed'}
               </Text>
               <Text style={styles.body}>
-                {acknowledgementState === 'confirmed'
+                {acknowledgementState === 'required'
+                  ? 'Read the instructions, then acknowledge that you are taking action.'
+                  : acknowledgementState === 'confirmed'
                   ? `Server confirmed at ${acknowledgedAt ? new Date(acknowledgedAt).toLocaleTimeString() : ''}.`
                   : acknowledgementState === 'pending'
                     ? 'Waiting for Bouncer to confirm receipt.'
                     : 'Follow the instructions and tell management so they can account for you.'}
               </Text>
               {acknowledgementError ? <Text style={styles.error}>{acknowledgementError}</Text> : null}
+              {acknowledgementState === 'required' ? (
+                <Pressable accessibilityRole="button" onPress={() => void acknowledgeCurrentIncident()} style={styles.retryButton}>
+                  <Text style={styles.retryButtonText}>Acknowledge and take action</Text>
+                </Pressable>
+              ) : null}
               {acknowledgementState === 'failed' ? (
                 <Pressable accessibilityRole="button" onPress={() => void retryAcknowledgement()} style={styles.retryButton}>
                   <Text style={styles.retryButtonText}>Retry acknowledgement</Text>
@@ -531,6 +783,12 @@ export default function App() {
             <Text style={styles.protocolTitle}>{incident.title}</Text>
             <Text style={styles.body}>{incident.protocol}</Text>
           </View>
+          {incident.source === 'supabase' ? (
+            <View style={styles.locationCard}>
+              <Text style={styles.sectionLabel}>LOCATION AND ASSEMBLY REPORTING</Text>
+              <Text style={styles.body}>This incident is using the authenticated Bouncer service. Location reporting and Report safe are not connected for this incident yet. Follow the instructions and tell management when you reach the assembly point so they can account for you manually.</Text>
+            </View>
+          ) : <>
           <View style={styles.locationCard}>
             <Text style={styles.sectionLabel}>LOCATION UPDATE</Text>
             <Text style={styles.locationTitle}>{locationStateLabel(locationState)}</Text>
@@ -578,6 +836,7 @@ export default function App() {
               <Text style={styles.safeButtonText}>{safeReportState === 'reported' ? 'Report recorded' : safeReportState === 'checking' ? 'Checking location…' : 'Report safe at assembly point'}</Text>
             </Pressable>
           </View>
+          </>}
         </ScrollView>
       </View>
     );
@@ -619,6 +878,21 @@ export default function App() {
         <Pressable accessibilityRole="button" disabled={busy || !sessionRestored || !pushToken} onPress={sendTestIncident} style={[styles.secondaryButton, (busy || !sessionRestored || !pushToken) && styles.disabledButton]}>
           <Text style={styles.secondaryButtonText}>Send test incident to this device</Text>
         </Pressable>
+        <View style={styles.employeeLinkCard}>
+          <Text style={styles.cardTitle}>Link company employee account</Text>
+          <Text style={styles.body}>This associates the phone with your employee account so Bouncer can retrieve your active incident instructions and record your acknowledgement.</Text>
+          <Text style={styles.body}>Local test only: use a synthetic Supabase account. The local development connection uses HTTP and must not carry a real company password.</Text>
+          {!companyEmployeeLinked ? <>
+            <TextInput accessibilityLabel="Employee work email" autoCapitalize="none" autoComplete="email" autoCorrect={false} editable={!busy} keyboardType="email-address" onChangeText={setEmployeeEmail} placeholder="Employee work email" style={styles.input} value={employeeEmail} />
+            <TextInput accessibilityLabel="Employee password" autoCapitalize="none" autoComplete="password" editable={!busy} onChangeText={setEmployeePassword} placeholder="Employee password" secureTextEntry style={styles.input} value={employeePassword} />
+            <Pressable accessibilityRole="button" disabled={busy || !sessionRestored || !pushToken} onPress={linkCompanyEmployee} style={[styles.secondaryButton, (busy || !sessionRestored || !pushToken) && styles.disabledButton]}>
+              <Text style={styles.secondaryButtonText}>Sign in and link phone</Text>
+            </Pressable>
+          </> : <Pressable accessibilityRole="button" disabled={busy || !pushToken} onPress={unlinkCompanyEmployee} style={[styles.secondaryButton, (busy || !pushToken) && styles.disabledButton]}>
+            <Text style={styles.secondaryButtonText}>Sign out and unlink this phone</Text>
+          </Pressable>}
+          <Text accessibilityRole="text" style={styles.body}>{companyDeviceStatus}</Text>
+        </View>
         <Text style={styles.footerNote}>The development server must be running on this computer and reachable over the same Wi‑Fi network. This local prototype is not authenticated or suitable for production.</Text>
       </ScrollView>
     </View>
@@ -679,6 +953,7 @@ const styles = StyleSheet.create({
   secondaryButtonText: { color: '#176083', fontSize: 16, fontWeight: '700' },
   disabledButton: { opacity: 0.5 },
   footerNote: { color: '#687c90', fontSize: 13, lineHeight: 20, marginTop: 18 },
+  employeeLinkCard: { backgroundColor: '#ffffff', borderColor: '#e1e8ef', borderRadius: 16, borderWidth: 1, gap: 10, marginTop: 24, padding: 18 },
   input: { backgroundColor: '#ffffff', borderColor: '#d7e0e9', borderRadius: 10, borderWidth: 1, color: '#14283f', fontSize: 15, padding: 12 },
   protocolCard: { backgroundColor: '#ffffff', borderColor: '#e1e8ef', borderRadius: 16, borderWidth: 1, marginBottom: 16, padding: 18 },
   sectionLabel: { color: '#58708b', fontSize: 11, fontWeight: '700', letterSpacing: 1.1, marginBottom: 10 },

@@ -7,6 +7,7 @@
     <style>
       :root { color-scheme: light; font: 15px/1.45 system-ui, sans-serif; color: #172b40; background: #f3f6f9; }
       * { box-sizing: border-box; }
+      [hidden] { display: none !important; }
       body { margin: 0; }
       header { background: #15344f; color: #fff; padding: 24px max(24px, calc((100vw - 1100px) / 2)); }
       header p { color: #c7d8e7; margin: 5px 0 0; }
@@ -15,6 +16,38 @@
       .toolbar, .summary { align-items: center; display: flex; flex-wrap: wrap; gap: 12px; justify-content: space-between; }
       .toolbar { margin: 0 0 16px; }
       .declare { background: white; border: 1px solid #e0e7ed; border-radius: 12px; margin-bottom: 18px; padding: 16px; }
+      .auth-panel { background: white; border: 1px solid #e0e7ed; border-radius: 12px; margin-bottom: 18px; padding: 16px; }
+      .auth-panel h2 { font-size: 17px; margin: 0 0 12px; }
+      .auth-form { display: grid; gap: 10px; grid-template-columns: 1fr 1fr auto; }
+      .auth-form input { border: 1px solid #cbd6e1; border-radius: 8px; font: inherit; padding: 9px 12px; width: 100%; }
+      .site-list { display: grid; gap: 8px; margin-top: 12px; }
+      .site-card { background: #f8fafb; border: 1px solid #e0e7ed; border-radius: 8px; padding: 10px 12px; }
+      .site-card small { color: #63778a; display: block; }
+      .roster { background: #fff; border: 1px solid #e0e7ed; border-radius: 12px; margin-top: 14px; overflow: hidden; }
+      .roster h3 { font-size: 16px; margin: 0; padding: 14px 16px; }
+      .roster select { margin: 0 16px 12px; max-width: calc(100% - 32px); min-width: 280px; width: 320px; }
+      .roster-list { list-style: none; margin: 0; padding: 0; }
+      .roster-list li { border-top: 1px solid #e8edf1; padding: 11px 16px; }
+      .roster-list small { color: #63778a; display: block; }
+      .roster-note { color: #63778a; font-size: 13px; margin: 0; padding: 0 16px 14px; }
+      .enrollments { background: #fff; border: 1px solid #e0e7ed; border-radius: 12px; margin-top: 14px; padding: 16px; }
+      .enrollments h3 { font-size: 16px; margin: 0 0 8px; }
+      .enrollments p, .enrollments small { color: #63778a; }
+      .enrollment-list { display: grid; gap: 10px; list-style: none; margin: 12px 0 0; padding: 0; }
+      .enrollment-card { border: 1px solid #e0e7ed; border-radius: 9px; padding: 12px; }
+      .enrollment-card strong, .enrollment-card small { display: block; }
+      .enrollment-card small { margin-top: 3px; }
+      .enrollment-card textarea { border: 1px solid #cbd6e1; border-radius: 8px; display: block; font: inherit; margin-top: 10px; min-height: 60px; padding: 8px 10px; resize: vertical; width: 100%; }
+      .enrollment-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+      .enrollment-actions .reject { background: #fff; border-color: #a33a36; color: #8b1f1f; }
+      .policy { background: #fff; border: 1px solid #e0e7ed; border-radius: 12px; margin-top: 14px; padding: 16px; }
+      .policy h3 { font-size: 16px; margin: 0 0 8px; }
+      .policy p, .policy small { color: #63778a; }
+      .policy-grid { display: grid; gap: 10px; grid-template-columns: 1fr 1fr 1fr; margin-top: 12px; }
+      .policy-grid label, .policy label { display: grid; gap: 5px; }
+      .policy textarea, .policy input, .policy select { border: 1px solid #cbd6e1; border-radius: 8px; font: inherit; padding: 9px 12px; width: 100%; }
+      .policy textarea { min-height: 110px; resize: vertical; }
+      @media (max-width: 760px) { .policy-grid { grid-template-columns: 1fr; } }
       .declare h2 { font-size: 17px; margin: 0 0 12px; }
       .declare-fields { display: grid; gap: 10px; grid-template-columns: 1fr 2fr 1fr 1fr 1fr auto; }
       .declare input, .declare textarea { border: 1px solid #cbd6e1; border-radius: 8px; font: inherit; padding: 9px 12px; width: 100%; }
@@ -43,7 +76,7 @@
       .empty { color: #63778a; padding: 22px 18px; }
       #status { color: #52677b; font-size: 13px; }
       @media (max-width: 600px) { header { padding: 20px; } main { margin-top: 18px; padding: 0 12px; } }
-      @media (max-width: 760px) { .declare-fields { grid-template-columns: 1fr; } }
+      @media (max-width: 760px) { .declare-fields, .auth-form { grid-template-columns: 1fr; } }
     </style>
   </head>
   <body>
@@ -52,7 +85,54 @@
       <p>Incident manager · workplace manifest</p>
     </header>
     <main>
-      <div class="notice">Local spike only. This demo has no sign-in, uses a sample employee roster, and stores everything in memory.</div>
+      <section class="auth-panel" aria-labelledby="admin-access-heading">
+        <h2 id="admin-access-heading">Administrator access</h2>
+        <p id="auth-status" role="status">Checking Supabase configuration…</p>
+        <form id="auth-form" class="auth-form" hidden>
+          <label>Work email<input id="auth-email" type="email" autocomplete="username" required /></label>
+          <label>Password<input id="auth-password" type="password" autocomplete="current-password" required /></label>
+          <button id="auth-submit" type="submit">Sign in</button>
+        </form>
+        <div id="admin-context" hidden>
+          <strong id="signed-in-as"></strong>
+          <button id="auth-signout" type="button">Sign out</button>
+          <div id="site-list" class="site-list"></div>
+          <section class="roster" aria-labelledby="roster-heading">
+            <h3 id="roster-heading">Supabase employee roster · read only</h3>
+            <label for="admin-site-select" class="roster-note">Assigned workplace</label>
+            <select id="admin-site-select" disabled><option value="">No assigned workplaces</option></select>
+            <p id="roster-status" class="roster-note" role="status">Select an assigned workplace to load its employee roster.</p>
+            <ul id="roster-list" class="roster-list"></ul>
+          </section>
+          <section class="enrollments" aria-labelledby="workstation-enrollment-heading">
+            <h3 id="workstation-enrollment-heading">Windows workstation enrollment</h3>
+            <p>Review decisions apply only to this workplace. Approve only laptops the organization controls. This review does not connect the agent or enable incident commands.</p>
+            <p id="workstation-enrollment-status" role="status">Select an assigned workplace to load workstation requests.</p>
+            <ul id="workstation-enrollment-list" class="enrollment-list"></ul>
+          </section>
+          <section class="policy" aria-labelledby="policy-heading">
+            <h3 id="policy-heading">Fire evacuation policy</h3>
+            <p id="policy-status" role="status">Choose an assigned workplace to view its published policy.</p>
+            <div id="policy-fields" hidden>
+              <label for="policy-type">Policy type</label>
+              <select id="policy-type" disabled></select>
+              <label for="policy-instructions">Employee instructions</label>
+              <textarea id="policy-instructions" maxlength="4000" placeholder="Write the evacuation instructions employees should follow."></textarea>
+              <label for="assembly-name">Assembly point name</label>
+              <input id="assembly-name" maxlength="120" placeholder="e.g. North car park" />
+              <div class="policy-grid">
+                <label>Latitude<input id="policy-assembly-latitude" type="number" min="-90" max="90" step="any" /></label>
+                <label>Longitude<input id="policy-assembly-longitude" type="number" min="-180" max="180" step="any" /></label>
+                <label>Radius (meters)<input id="policy-assembly-radius" type="number" min="1" step="1" /></label>
+              </div>
+              <button id="publish-policy" type="button">Publish new policy version</button>
+              <small id="published-policy-summary"></small>
+            </div>
+          </section>
+          <small>Policy publication is limited to the designated site owner. Incident controls below remain synthetic and are not connected to Supabase.</small>
+        </div>
+      </section>
+      <div class="notice"><strong>Local synthetic test controls:</strong> the incident tools below use a sample employee roster and in-memory server data. They are not connected to your signed-in account or Supabase and must not be used with real employee data.</div>
       <section class="declare">
         <h2>Declare an incident</h2>
         <form id="declare-form" class="declare-fields">
@@ -77,7 +157,10 @@
         <div id="content" class="empty">Send a test incident from the Bouncer phone app to populate the manifest.</div>
       </section>
     </main>
-    <script>
+    <script type="module" src="/admin-auth.mjs"></script>
+    <script type="module">
+      import { canManagerMarkSafe } from '/manifestActions.mjs';
+
       const incidentSelect = document.querySelector('#incident');
       const summary = document.querySelector('#summary');
       const content = document.querySelector('#content');
@@ -101,8 +184,19 @@
         const response = await fetch('/api/incidents');
         const data = await response.json();
         const current = selectedIncidentId || incidentSelect.value;
-        const options = data.incidents.slice().reverse().map((incident) => `<option value="${incident.id}">${incident.title} · ${formatTime(incident.declaredAt)}</option>`).join('');
-        incidentSelect.innerHTML = options || '<option value="">No incidents yet</option>';
+        incidentSelect.replaceChildren();
+        for (const incident of data.incidents.slice().reverse()) {
+          const option = document.createElement('option');
+          option.value = incident.id;
+          option.textContent = `${incident.title} · ${formatTime(incident.declaredAt)}`;
+          incidentSelect.append(option);
+        }
+        if (data.incidents.length === 0) {
+          const emptyOption = document.createElement('option');
+          emptyOption.value = '';
+          emptyOption.textContent = 'No incidents yet';
+          incidentSelect.append(emptyOption);
+        }
         selectedIncidentId = data.incidents.some((incident) => incident.id === current) ? current : (data.incidents.at(-1)?.id ?? '');
         incidentSelect.value = selectedIncidentId;
       }
@@ -182,7 +276,7 @@
           if (!response.ok) throw new Error(data.error || 'Manifest could not be loaded.');
           const rows = data.manifest;
           const acknowledged = rows.filter((employee) => employee.response === 'acknowledged').length;
-          const safe = rows.filter((employee) => employee.safetyReport?.status === 'employee_reported_safe' || employee.managerSafety?.status === 'manager_marked_safe').length;
+          const safe = rows.filter((employee) => !canManagerMarkSafe(employee)).length;
           const manual = rows.filter((employee) => employee.presence === 'manual-check').length;
           const notificationFollowUp = rows.filter((employee) => employee.notificationFollowUpRequired).length;
           summary.innerHTML = `<div class="metric"><strong>${rows.length}</strong><span>Active employees</span></div><div class="metric"><strong>${acknowledged} / ${rows.length}</strong><span>Acknowledged</span></div><div class="metric"><strong>${safe} / ${rows.length}</strong><span>Outcomes recorded</span></div><div class="metric"><strong>${manual}</strong><span>Manual check</span></div><div class="metric"><strong>${notificationFollowUp}</strong><span>Need response</span></div>`;
@@ -211,7 +305,10 @@
                 : employee.locationStatus === 'unavailable'
                   ? pill('Location unavailable', 'amber')
                   : `${pill('No location report', 'gray')}<small>${employee.trackingStatus === 'active' ? 'Sharing active; waiting for first fix' : employee.trackingStatus === 'permission_denied' ? 'Background permission not granted' : employee.trackingStatus === 'stopped' ? 'Sharing stopped' : 'Incident sharing not started'}</small>`;
-            return `<tr><td>${employee.name}<small>${employee.email}</small></td><td>${response}<small>${formatTime(employee.acknowledgedAt)}</small></td><td>${location}</td><td>${accountability}</td><td><button data-safe="${employee.employeeId}" ${employee.managerSafety?.status === 'manager_marked_safe' ? 'disabled' : ''}>Manager mark safe</button></td></tr>`;
+            const safeAction = canManagerMarkSafe(employee)
+              ? `<button data-safe="${employee.employeeId}">Manager mark safe</button>`
+              : '<button disabled>Safe outcome recorded</button>';
+            return `<tr><td>${employee.name}<small>${employee.email}</small></td><td>${response}<small>${formatTime(employee.acknowledgedAt)}</small></td><td>${location}</td><td>${accountability}</td><td>${safeAction}</td></tr>`;
           }).join('')}</tbody></table>`;
           content.querySelectorAll('[data-safe]').forEach((button) => button.addEventListener('click', () => markSafe(button.dataset.safe)));
           status.textContent = data.incident.status === 'resolved'

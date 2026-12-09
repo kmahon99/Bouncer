@@ -146,7 +146,7 @@ Long-term, Bouncer combines company access and on-site accountability with incid
 - Next: proceed to BOU-011. The local Supabase stack is available for subsequent authorization tests.
 
 ### BOU-011 — Authenticate administrators and enforce roles
-- Status: Proposed
+- Status: In progress
 - Priority: P0
 - Dependencies: BOU-010
 - Acceptance criteria:
@@ -154,18 +154,30 @@ Long-term, Bouncer combines company access and on-site accountability with incid
   - Server-side authorization limits actions to assigned organizations/sites and roles.
   - Unauthenticated and unauthorized attempts are rejected, do not mutate state, and are safely auditable.
   - Tests cover permitted and denied roles and cross-tenant/site attempts.
+- Progress (2026-11-24): Added a read-only Supabase Auth login section to the local `/admin` page. It verifies the current user through Supabase Auth, requires admin membership, and intersects active assignments with workplace rows returned under RLS. The client keeps tokens in memory, refreshes sessions, never accepts a caller-selected site as authorization, and rejects service-role credentials from browser configuration. The existing synthetic incident controls are visibly separated and still unauthenticated/in-memory. Ten focused manager-client/config/server tests pass; this is local prototype validation only, not a secure incident mutation API.
+- Progress (2026-11-25): Added a read-only Supabase employee roster for the signed-in admin's assigned workplace. The browser derives customer/site scope from the verified manager context, intersects employee records with workplace associations, and renders names/emails/status using DOM text nodes. The roster is labeled as separate from the synthetic in-memory incident manifest. Seven focused manager-client tests pass; no incident flow or real employee data is connected.
+- Validation (2026-11-25): User confirmed the local `/admin` roster shows the same four employees and details as the Demo Office test records. This verifies the local UI/data path only; it does not validate production authorization, incident linkage, or real employee data handling.
+- Next: connect the backend declaration and transactional outbox to an authenticated sender and employee incident retrieval/acknowledgement path. Record each provider attempt and result. Do not expose active declaration in `/admin` until it can initiate the employee flow and pair with safe accountability and terminal-state behavior. Keep BOU-011 In progress.
 
 ### BOU-012 — Enroll and authenticate company-managed agents
-- Status: Proposed
+- Status: In progress
 - Priority: P0
 - Dependencies: BOU-010
 - Acceptance criteria:
   - Only enrolled devices can connect and identify their assigned organization, site, and employee association as configured.
   - Credentials can be revoked and rotation is supported without shipping secrets in the binary.
   - Replayed, revoked, malformed, or wrong-tenant device credentials are rejected.
+- Design/decision: [Windows Agent Enrollment](WINDOWS-AGENT-ENROLLMENT.md). MVP admission uses explicit approval by an admin assigned to each employee workplace. Site approvals are separate; approval at one site does not authorize another. MDM attestation is deferred.
+- Progress (2026-12-01): Added test-first local database slices: authenticated employee registration creates active-but-pending Windows workstation rows and site-specific review requests, deriving employee/customer/workplace associations server-side. Assigned site admins can approve/reject only their own site's requests, with required reason and append-only events; repeated same decisions are idempotent. Tests cover multiple sites, cross-site denial, read visibility, and direct-write denial. A regression test caught that the pending default also marked future Android registrations pending; a compatibility migration preserves existing phone-registration approval. `/admin` lists site-scoped review requests and provides reason-required approve/reject controls using the authenticated RPC. The Windows agent now offers employee sign-in and a pending workstation request form; the overlay no longer appears at startup. Four focused .NET tests pass, and the agent builds with zero warnings/errors. This flow does not store credentials, fetch approval state, or connect to commands. Nine SQL suites (137 pgTAP assertions) and all 61 mobile tests passed in the preceding database/admin slice; they were not rerun for this Windows client change. Duplicate submissions across app launches are still possible. No device credential, authenticated transport, or incident delivery exists; an approved installation still cannot receive commands.
+- Windows client progress (2026-12-02): The sign-in request uses Supabase Auth and the authenticated registration RPC; remote HTTP is rejected, only loopback HTTP is allowed for local development, credentials are not persisted, and a successful request is explicitly described as pending site-admin review. The overlay no longer launches automatically. Four isolated client tests pass and the Windows agent builds cleanly. The preceding paragraph records the database/admin work completed on 2026-12-01.
+- Enrollment refresh progress (2026-12-02): Registration now requires a stable client request UUID stored in the current Windows user's LocalAppData folder. The database has a unique employee/request-ID constraint, making normal retries and concurrent submissions return the same installation without duplicating per-site request events. A separate authenticated RPC returns the employee's own per-site decision states without admin reasons. The agent refreshes that response after submitting with the same ID. Ten SQL test files (148 pgTAP assertions) pass against the local database after applying the migration without resetting data. Six focused .NET tests pass, and the agent builds with zero warnings/errors. The local idempotency UUID is not a device credential; no command channel is enabled.
+- Physical validation (2026-12-05): The user completed a local Windows workstation enrollment request, approved it as a site admin in `/admin`, and verified that the Windows app reported the site as approved. This confirms the local enrollment/review/status journey only; at that time, credential issuance, authenticated check-in, and incident commands were not implemented.
+- Windows credential/check-in implementation (2026-12-08): Added a site-approved employee credential issue/rotate RPC, one-way hash storage, employee self-revocation RPC, credential audit events, service-role-only check-in validation, and `workstation-check-in` Edge Function. The Windows client stores its credential using current-user DPAPI and authenticates check-in after employee sign-in and site approval. Edge handler tests, focused .NET tests, and agent build pass; DPAPI tests pass in the signed-in Windows profile. The local migration applied successfully and all 11 SQL test files (160 pgTAP assertions) pass. Credential identifies installation/employee/customer; authorization remains separate for each exact employer-run workplace. No incident command, restriction, or release path is implemented.
+- Physical validation (2026-12-09): After correcting the agent's Supabase URL to the API port (`54521`), approved enrollment completed authenticated check-in. Reopening the agent and signing in again produced a fresh authenticated check-in timestamp for the same workstation request, confirming credential reuse across an app restart under the same Windows profile. No incident command or device restriction was activated.
+- Next: test explicit credential rotation and confirm the replacement credential checks in successfully. Keep incident restriction/release commands out of this slice. Third-party premises and one-time QR visitor/contractor access remain future scope.
 
 ### BOU-013 — Invite employees and associate their devices
-- Status: Proposed
+- Status: In progress
 - Priority: P0
 - Dependencies: BOU-010, BOU-011, BOU-012
 - Acceptance criteria:
@@ -174,6 +186,10 @@ Long-term, Bouncer combines company access and on-site accountability with incid
   - One employee can have multiple authorized devices; device ownership, last-seen state, revoke/sign-out, replacement, and reassignment are explicit and auditable.
   - Enrollment tokens cannot be guessed, reused, or used across organizations; QR codes are treated as short-lived secrets and do not expose employee data.
   - Visitor/contractor quick registration is not implemented in the MVP, but participant categories can be added later without conflating a visitor with a full employee account.
+  - Future scope may include one-time visitor/contractor access to a third-party or temporary site via a short-lived QR invitation. This must be separately designed with time-bounded scope, revocation, identity, audit, and site-policy ownership; a QR scan alone is not presence or safety evidence.
+- Progress (2026-11-25): Added an authenticated Android employee phone registration foundation. A Supabase Auth identity can register its own Expo push token only when linked to one active employee record with employee membership and workplace association. Registration is idempotent, push tokens cannot be taken over by another employee, and explicit sign-out revokes the installation before clearing the local session. The phone uses SecureStore for the session and the server-side RPC derives employee/customer identity from `auth.uid()`. Database tests verify authorization, token ownership, idempotency, and revocation; app UI and client tests pass. This is local prototype enrollment only: admin invitation/provisioning, Windows association, incident delivery, device health, and physical-device validation remain outstanding.
+- Validation (2026-11-28): User created a separate synthetic Supabase employee account, linked it to a Demo Office employee and confirmed that the Android app successfully registered the phone. This validates the local account-to-device path on the user's phone only; it does not validate incident delivery or production transport.
+- Next: complete the notify → fetch instructions → acknowledge flow by wiring a safe lifecycle trigger, deploying the Edge Function with server secrets, then validating Expo delivery and receipt behavior. Keep the synthetic local incident server separate.
 
 ### BOU-014 — Warn admins about app installation and device health
 - Status: Proposed
@@ -190,7 +206,7 @@ Long-term, Bouncer combines company access and on-site accountability with incid
 ## Milestone M2 — Presence and site setup
 
 ### BOU-020 — Configure site and assembly area
-- Status: Proposed
+- Status: In progress
 - Priority: P0
 - Dependencies: BOU-010
 - Acceptance criteria:
@@ -198,8 +214,11 @@ Long-term, Bouncer combines company access and on-site accountability with incid
   - The policy model can represent additional procedure definitions and site assembly points without changing the incident lifecycle, but no unvalidated procedure workflow is exposed in the MVP.
   - Other businesses sharing the premises can submit a policy-change request to the designated owner; request and publication are separately auditable.
   - Coordinates, units, validation limits, versioning, and change audit are explicit.
+  - Policy change history is append-only and shows who published each version, when, and what changed; it does not retain draft keystrokes or unpublished drafts.
   - Invalid coordinates/radii and unauthorized edits are rejected and tested.
   - An incident uses a snapshot of the published policy version active at declaration time.
+- Progress (2026-11-28): Added explicit policy publication metadata, immutable published versions, a site-scoped publication audit table, and a database RPC requiring both `can_publish_policies` and active workplace policy-owner assignment. Coordinates and radius are validated before publication. `/admin` now shows site policy state and lets only the designated publisher create a new version; the local editor currently supports one assembly point using manual coordinates. pgTAP covers publisher/role denial, invalid coordinates, immutable history, and audit creation. This does not yet include the maps integration or incident declaration/notification path.
+- Next: have the user set up a separate synthetic policy owner and publish the Demo Office test procedure; then implement authenticated declaration using the active published version and push delivery to registered employee phones.
 
 ### BOU-021 — Record device check-in and freshness
 - Status: Proposed
@@ -265,16 +284,20 @@ Long-term, Bouncer combines company access and on-site accountability with incid
 ## Milestone M3 — Incident lifecycle and accountability
 
 ### BOU-030 — Model evacuation incident state transitions
-- Status: Proposed
+- Status: In progress
 - Priority: P0
 - Dependencies: BOU-001, BOU-010, BOU-020
 - Acceptance criteria:
   - Incident states, allowed transitions, actors, timestamps, and immutable audit events are defined.
+  - Each incident captures an immutable snapshot/reference to the published policy version and assembly configuration active at declaration; later policy changes cannot alter it.
+  - Authorized admins can review a chronological history of consequential incident actions, including actor, time, action, prior/resulting state, and reasons for manual overrides or exceptions.
+  - Corrections append a new audit event instead of modifying prior history; audit records exclude secrets and avoid duplicating precise location samples.
   - Duplicate declaration and repeated commands are idempotent; invalid or stale transitions are rejected.
   - Domain tests cover all transitions, forbidden transitions, concurrency, and duplicate requests.
+- Progress (2026-11-28): Added the first authenticated Supabase declaration transition: site admin scope is checked server-side, the latest published policy is copied into an immutable incident snapshot, and an `incident_declared` event records actor, time, prior/new state, and policy version. Database tests cover site authorization, missing policy, duplicate active incident, event creation, and snapshot immutability. No notification, resolution/cancellation, or admin history UI is included yet; the RPC is intentionally not exposed from `/admin` until a safe lifecycle exists.
 
 ### BOU-031 — Declare an evacuation for a site
-- Status: Proposed
+- Status: In progress
 - Priority: P0
 - Dependencies: BOU-011, BOU-030
 - Acceptance criteria:
@@ -282,9 +305,10 @@ Long-term, Bouncer combines company access and on-site accountability with incid
   - Declaration creates an incident record and snapshots its relevant site/procedure configuration.
   - Unauthorized, duplicate, and invalid requests do not broadcast or mutate incident state.
   - Audit records identify actor, site, time, and incident.
+- Progress (2026-11-28): Backend declaration RPC and authenticated client method are implemented and locally tested. The current manager page does not expose this RPC while the matching delivery and safe terminal-state paths are absent.
 
 ### BOU-032 — Deliver scoped incident commands to agents
-- Status: Proposed
+- Status: In progress
 - Priority: P0
 - Dependencies: BOU-012, BOU-030, BOU-031
 - Acceptance criteria:
@@ -292,9 +316,10 @@ Long-term, Bouncer combines company access and on-site accountability with incid
   - The service tracks command queued/sent/acknowledged/failed or unknown state without calling queued delivery success.
   - Disconnected devices receive current incident state on reconnection without replaying stale commands incorrectly.
   - Integration tests cover site isolation, reconnect, duplicate, stale, and revoked-device cases.
+- Progress (2026-12-01): Added a JWT-protected Edge Function, service-role-only claim/completion RPCs, short claim leases, per-outcome audit events, sanitized provider errors, and a generic incident-ID-only Expo payload. Terminal resolve/abort now queues an end notice to active phones on the incident roster, and the same sender can claim/send terminal notices. Expired or interrupted requests remain unknown and are not resent automatically. The admin page does not call the sender; provider receipts, automatic retry, and device-delivery guarantees are not included. Tests cover authorization, leases, idempotency, terminal routing, and uncertainty; no push was sent during implementation.
 
 ### BOU-033 — Show incident prompt and collect employee acknowledgement
-- Status: Proposed
+- Status: In progress
 - Priority: P0
 - Dependencies: BOU-032
 - Acceptance criteria:
@@ -303,6 +328,7 @@ Long-term, Bouncer combines company access and on-site accountability with incid
   - Acknowledgement succeeds independently of location permission; the server records location availability separately and the roster can show “Acknowledged — location unavailable.”
   - Duplicate acknowledgement is safe; delayed acknowledgement is recorded with its actual time and current incident state.
   - UI tests/manual checks cover accessibility, multiple displays, dismissal/restart behavior, and unavailable service states.
+  - Progress (2026-11-30): Added an authenticated employee-only active incident retrieval RPC and an idempotent acknowledgement RPC. Incident declaration snapshots all active site employees into the roster with presence `manual_check` and safety `unconfirmed`; this is not a claim they are on-site. The retrieval RPC exposes only the signed-in employee's active incident instructions and assembly configuration. Acknowledgement requires an active registered employee phone, stores its installation ID and timestamp in one audit event, and does not require or transmit location. The app restores the linked employee session, checks for active Supabase incidents at launch/foreground, shows instructions, and waits for an explicit acknowledgement tap. It does not collect location or expose local Report safe controls for Supabase incidents because those APIs are not implemented yet. Multiple active incidents are shown for explicit employee selection. At that point, five SQL test files (70 pgTAP assertions) and 49 mobile tests passed. BOU-032 has since added the backend push sender foundation; the local screen also continues to find incidents through app launch/foreground polling. The local synthetic flow remains separate.
 
 ### BOU-034 — Show accountability roster and unreachable state
 - Status: Proposed
@@ -316,7 +342,7 @@ Long-term, Bouncer combines company access and on-site accountability with incid
   - Filters and summary counts agree with the roster and do not hide exceptions.
 
 ### BOU-035 — Record manual accountability and exceptions
-- Status: Proposed
+- Status: In progress
 - Priority: P0
 - Dependencies: BOU-034
 - Acceptance criteria:
@@ -324,6 +350,7 @@ Long-term, Bouncer combines company access and on-site accountability with incid
   - The system records who made/changed it and retains prior values in the audit trail.
   - Manual status is visually distinct from device acknowledgement or location evidence.
   - Unauthorized edits and invalid status changes are rejected and tested.
+- Progress (2026-12-01): Added backend-only manager outcomes for “manager marked safe” and reasoned “manager exception”. Every change records actor, old/new state, and reason; repeat selections are idempotent. Employee Report safe has not yet been connected to this Supabase roster, and no manager UI is exposed.
 
 ## Milestone M4 — Incident-scoped location and resolution
 
@@ -361,7 +388,7 @@ Long-term, Bouncer combines company access and on-site accountability with incid
   - UI wording communicates a location signal, not proof of physical safety.
 
 ### BOU-043 — Resolve incident with audit and exceptions
-- Status: Proposed
+- Status: In progress
 - Priority: P0
 - Dependencies: BOU-034, BOU-035, BOU-042
 - Acceptance criteria:
@@ -369,6 +396,7 @@ Long-term, Bouncer combines company access and on-site accountability with incid
   - Resolution records actor, time, roster/status summary, exceptions, and incident configuration.
   - Resolution ends location collection and sends a scoped end-state to connected/reconnecting clients.
   - Tests cover normal resolution, unresolved roster, exception authorization/audit, duplicate resolution, and disconnection.
+- Progress (2026-12-01): Added an authenticated site-admin RPC for audited resolve/abort transitions. Resolution requires a manager-accountability outcome for every roster entry plus a separate explicit hazard-clear decision and reason. Abort is separate, reasoned, and does not require hazard clearance. Terminal transitions stop queued incident alerts, mark already-sending alerts unknown, queue end notices to active roster phones, and append audit events. The Android app clears the incident after opening a terminal notice and confirming through the authenticated active-incident endpoint that it has ended. This remains backend-only: the admin flow does not invoke the sender automatically, terminal notices have not been exercised with Expo/on device, disconnected clients receive no guaranteed shutdown signal, Windows restriction release is not implemented, and employees still lack a Supabase Report safe path. Do not expose the controls until those paths are addressed.
 
 ## Deferred discovery — physical access integration
 
@@ -385,13 +413,16 @@ Long-term, Bouncer combines company access and on-site accountability with incid
 ## Milestone M5 — Windows device behavior and operational readiness
 
 ### BOU-050 — Define company laptop restriction and recovery contract
-- Status: Proposed
+- Status: In progress
 - Priority: P0
 - Dependencies: BOU-001, BOU-002
 - Acceptance criteria:
   - Supported Windows versions, company management assumptions, exact restriction behavior, administrator bypass, recovery, crash/restart behavior, and remote-management interaction are documented.
   - User, admin, and support recovery paths are reviewed before enforcement implementation.
   - Prototype overlay is not described as an OS-level secure lock unless validated as such.
+- Progress (2026-12-01): Inspection found the Avalonia agent launches a topmost overlay at startup, hides its main window, and has no authenticated service connection or recovery UI. `Bouncer.Control` had an unauthenticated `/lock` endpoint and SignalR command method; both were unused by the agent and have been removed. An automated local HTTP check now verifies the old command/hub surfaces return 404. The overlay remains a feasibility prototype and must not be deployed to employee devices. Supported Windows/management baselines, recovery/bypass behavior, crash/restart semantics, and exact restriction guarantees remain open.
+- Contract draft: [Windows Restriction and Recovery Contract](WINDOWS-RESTRICTION-RECOVERY-CONTRACT.md) defines the restriction, release, offline, restart, audit, and local recovery behaviors. Decisions: MVP restriction is a best-effort fullscreen overlay; managed-device recovery authority is authorized local IT/endpoint management; during service loss keep last authenticated instructions visible until authenticated release or authorized local recovery (review with pilot IT before deployment). Supported baseline and organization-specific recovery implementation remain open. Local test showed Task Manager behind the overlay but Alt+Tab allowed exit; it is not installed as a service or configured for auto-start.
+- Baseline finding (2026-12-01): Proposed production support is currently serviced Windows 11 on company-managed devices. The development host is Windows 10 Pro 22H2, which Microsoft lists as reaching end of support on 2025-10-14; it remains usable for prototype tests but is not evidence for a production Windows support promise. Pilot IT must confirm exact editions/builds and management/recovery setup.
 
 ### BOU-051 — Implement incident restriction state in Windows agent
 - Status: Proposed
@@ -436,6 +467,10 @@ Resolve these in discovery before their dependent stories become Ready:
 
 Product decisions already made: MVP is fire evacuation only with versioned, extensible policy definitions; Android employee/admin app and Windows company agent are initial targets; incident prompts are attempted for every registered employee phone even when location is unknown; the phone is the primary employee-presence signal and company-device location is secondary evidence; an employee can acknowledge without location; location services and permission gate normal app features; one designated policy owner publishes the active policy; visitors/contractors are future scope; and physical door credentialing is deferred. Platform, privacy, access-control, and life-safety details still require validation before implementation.
 
-## Current status
+## Current Windows enrollment status (2026-12-08)
 
-As of 2026-11-23, BOU-001 and BOU-005 remain In progress; BOU-010's local domain migration and pgTAP tests are Done. BOU-002 through BOU-004 and remaining implementation stories remain Proposed. The user has validated notification behavior, direct incident opening, Report safe, and a first Android background-location/resolution scenario on one device. These are prototype results only: there is no authenticated/persistent incident workflow, broader device coverage, or production reliability evidence. The latest mobile slice clarifies whether the displayed coordinate is the acknowledgement-time fix or an incident-tracking report. BOU-011 is next: establish authenticated manager identity and server-side authorization before adding abort or other incident controls. Physical access integration remains deferred to BOU-054.
+BOU-012 also has code for per-installation credentials issued after site approval, one-way hash storage, employee self-revocation, current-user DPAPI storage, and authenticated service check-in. The local migration and all 11 SQL test files (160 pgTAP assertions) pass. Five Edge handler tests and the focused .NET suite pass; the DPAPI-focused tests pass under the signed-in Windows profile, and the Windows agent builds. Physical validation on 2026-12-09 confirmed check-in after enrollment and credential reuse after restarting the agent. The endpoint is not deployed and has no production rate limiting. Admin credential revocation UI, periodic check-in, command transport, and incident lifecycle integration remain future work. No incident commands or overlay activation are enabled by this slice.
+
+## Project status snapshot (2026-12-01)
+
+As of 2026-12-01, BOU-010's local domain model and tests are Done; BOU-011 remains In progress with authenticated admin reads and backend declaration, but no exposed incident controls; BOU-012 now has authenticated Windows workstation registration, pending per-site enrollment requests, audited site-admin approve/reject RPCs, local `/admin` review controls, and a Windows employee sign-in/request UI. Credentialing, duplicate-request idempotency, review-status refresh, command transport, and incident delivery remain unimplemented; an approved installation still cannot receive commands. BOU-032 has server-only Expo dispatch for incident and terminal notices, BOU-013 has authenticated Android employee-device linking validated on the user's phone; BOU-020 is In progress with a policy-owner publication boundary and one-point manual-coordinate editor. BOU-033 has employee-only active incident retrieval, explicit phone-bound acknowledgement, and a Supabase incident screen that checks on app launch/foreground. BOU-035/043 have backend-only audited accountability and guarded terminal transitions. All nine SQL test files (137 pgTAP assertions) and all 61 mobile tests passed in the earlier database/mobile slices; four focused Windows enrollment client tests pass after the current change. The Edge Function has not been deployed or exercised against Expo. Earlier device checks validated local prototype notification behavior, direct incident opening, Report safe, and one Android background-location/resolution scenario. These are local prototype results only: provider delivery has not been exercised against Expo; Supabase location/Report safe, automatic terminal notification dispatch, Windows release, broader device coverage, and production reliability evidence are not yet present. Incident controls remain out of the manager UI until delivery, accountability, and end-to-end terminal behavior are connected. Physical access integration remains deferred to BOU-054.

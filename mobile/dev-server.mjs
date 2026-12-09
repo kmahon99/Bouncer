@@ -1,9 +1,10 @@
 // Local-only Bouncer spike server. Data is in memory and is lost on restart.
-// This intentionally has no authentication and must not be exposed to the internet.
+// Its incident API intentionally has no authentication and must not be exposed to the internet.
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { evaluateAssemblyAreaReport } from './assemblySafety.mjs';
 import { advanceIncidentEscalation } from './incidentEscalation.mjs';
+import { getSupabasePublicConfig } from './supabaseManagerConfig.mjs';
 
 const port = Number(process.env.PORT ?? 3000);
 const devices = new Map();
@@ -31,6 +32,22 @@ const server = createServer(async (request, response) => {
     }
     if (request.method === 'GET' && url.pathname === '/admin') {
       return html(response, 200, await readFile(new URL('./admin.html', import.meta.url)));
+    }
+    if (request.method === 'GET' && url.pathname === '/admin-auth.mjs') {
+      return response.writeHead(200, { 'Content-Type': 'text/javascript; charset=utf-8', 'Cache-Control': 'no-store' })
+        .end(await readFile(new URL('./admin-auth.mjs', import.meta.url)));
+    }
+    if (request.method === 'GET' && url.pathname === '/supabaseManager.mjs') {
+      return response.writeHead(200, { 'Content-Type': 'text/javascript; charset=utf-8', 'Cache-Control': 'no-store' })
+        .end(await readFile(new URL('./supabaseManager.mjs', import.meta.url)));
+    }
+    if (request.method === 'GET' && url.pathname === '/manifestActions.mjs') {
+      return response.writeHead(200, { 'Content-Type': 'text/javascript; charset=utf-8', 'Cache-Control': 'no-store' })
+        .end(await readFile(new URL('./manifestActions.mjs', import.meta.url)));
+    }
+    if (request.method === 'GET' && url.pathname === '/api/admin/config') {
+      const config = getSupabasePublicConfig();
+      return json(response, 200, config);
     }
     if (request.method === 'GET' && url.pathname === '/api/employees') {
       return json(response, 200, { employees: employees.filter((employee) => employee.active) });

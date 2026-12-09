@@ -1,6 +1,6 @@
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(11);
+select plan(13);
 
 insert into auth.users (id, email) values
   ('90000000-0000-4000-8000-000000000001', 'admin@example.test'),
@@ -45,6 +45,17 @@ select throws_ok($$
   insert into public.customer_memberships (customer_id, user_id, role, can_publish_policies)
   values ('91000000-0000-4000-8000-000000000001', '90000000-0000-4000-8000-000000000003', 'employee', true)
 $$, '23514', null, 'employees cannot receive policy publication permission');
+select throws_ok($$
+  insert into public.workplace_policy_owner_assignments
+    (customer_id, workplace_id, user_id, assigned_by, reason)
+  values
+    ('91000000-0000-4000-8000-000000000001', '92000000-0000-4000-8000-000000000001',
+     '90000000-0000-4000-8000-000000000002', '90000000-0000-4000-8000-000000000001', 'Unscoped policy owner')
+$$, '23514', null, 'policy publisher must also be assigned to manage the workplace');
+insert into public.workplace_admin_assignments
+  (customer_id, workplace_id, user_id, assigned_by, reason) values
+  ('91000000-0000-4000-8000-000000000001', '92000000-0000-4000-8000-000000000001', '90000000-0000-4000-8000-000000000001', '90000000-0000-4000-8000-000000000001', 'Initial site admin'),
+  ('91000000-0000-4000-8000-000000000001', '92000000-0000-4000-8000-000000000001', '90000000-0000-4000-8000-000000000002', '90000000-0000-4000-8000-000000000001', 'Policy publisher site access');
 select lives_ok($$
   insert into public.workplace_policy_owner_assignments
     (customer_id, workplace_id, user_id, assigned_by, reason)
@@ -52,6 +63,16 @@ select lives_ok($$
     ('91000000-0000-4000-8000-000000000001', '92000000-0000-4000-8000-000000000001',
      '90000000-0000-4000-8000-000000000002', '90000000-0000-4000-8000-000000000001', 'Initial designation')
 $$, 'a policy-enabled admin can be designated for the site');
+select throws_ok($$
+  update public.workplace_admin_assignments
+  set revoked_by = '90000000-0000-4000-8000-000000000001',
+      revoked_at = now(),
+      revocation_reason = 'Attempted removal while policy ownership is active'
+  where customer_id = '91000000-0000-4000-8000-000000000001'
+    and workplace_id = '92000000-0000-4000-8000-000000000001'
+    and user_id = '90000000-0000-4000-8000-000000000002'
+    and revoked_at is null
+$$, '23514', null, 'active policy owner must keep site-admin access until ownership is transferred');
 select throws_ok($$
   insert into public.workplace_policy_owner_assignments
     (customer_id, workplace_id, user_id, assigned_by, reason)
@@ -65,7 +86,7 @@ select throws_ok($$
   values
     ('91000000-0000-4000-8000-000000000001', '92000000-0000-4000-8000-000000000002',
      '90000000-0000-4000-8000-000000000002', '90000000-0000-4000-8000-000000000001', 'Cross-tenant designation')
-$$, '23503', null, 'a customer admin cannot own another customer site policy');
+$$, '23514', null, 'a customer admin cannot own another customer site policy');
 select throws_ok($$
   insert into public.workplace_policy_owner_assignments
     (customer_id, workplace_id, user_id, assigned_by, reason)

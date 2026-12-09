@@ -60,10 +60,6 @@
             "Avalonia.Themes.Fluent": {
               "target": "Package",
               "version": "[11.*, )"
-            },
-            "Microsoft.AspNetCore.SignalR": {
-              "target": "Package",
-              "version": "[1.2.11, )"
             }
           },
           "imports": [

@@ -20,7 +20,13 @@ test('local incident service records only accepted employee safe reports and exp
   const child = spawn(process.execPath, [
     '--import', pathToFileURL(fileURLToPath(new URL('./mockPushForTest.mjs', import.meta.url))).href,
     fileURLToPath(new URL('./dev-server.mjs', import.meta.url)),
-  ], { env: { ...process.env, PORT: String(port) }, stdio: ['ignore', 'pipe', 'pipe'] });
+  ], { env: {
+    ...process.env,
+    PORT: String(port),
+    SUPABASE_URL: 'http://127.0.0.1:54321',
+    SUPABASE_PUBLISHABLE_KEY: 'sb_publishable_test-key',
+    SUPABASE_SERVICE_ROLE_KEY: 'service-role-key-must-never-be-exposed',
+  }, stdio: ['ignore', 'pipe', 'pipe'] });
   let startupError = '';
   child.stderr.setEncoding('utf8');
   child.stderr.on('data', (chunk) => { startupError += chunk; });
@@ -35,6 +41,24 @@ test('local incident service records only accepted employee safe reports and exp
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
   assert.equal(ready, true, `local API should start. ${startupError}`);
+
+  const adminConfigResponse = await fetch(`${serverUrl}/api/admin/config`);
+  const adminConfig = await adminConfigResponse.json();
+  assert.equal(adminConfig.enabled, true);
+  assert.equal(adminConfig.url, 'http://127.0.0.1:54321');
+  assert.equal(adminConfig.publicKey, 'sb_publishable_test-key');
+  assert.equal(JSON.stringify(adminConfig).includes('service-role-key'), false);
+  const adminPage = await (await fetch(`${serverUrl}/admin`)).text();
+  assert.match(adminPage, /Administrator access/);
+  assert.match(adminPage, /Local synthetic test controls/);
+  const authScript = await fetch(`${serverUrl}/admin-auth.mjs`);
+  assert.equal(authScript.status, 200);
+  assert.match(authScript.headers.get('content-type'), /javascript/);
+  const authClient = await fetch(`${serverUrl}/supabaseManager.mjs`);
+  assert.equal(authClient.status, 200);
+  const manifestActions = await fetch(`${serverUrl}/manifestActions.mjs`);
+  assert.equal(manifestActions.status, 200);
+  assert.match(manifestActions.headers.get('content-type'), /javascript/);
 
   const employeeDevice = 'ExponentPushToken[employee-one]';
   const registerResponse = await fetch(`${serverUrl}/api/devices/register`, {
