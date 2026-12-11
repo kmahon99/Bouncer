@@ -99,6 +99,8 @@ The Android app can now register a phone push token against an authenticated emp
    ```
 
    Keep the app's local server address as `http://127.0.0.1:3000`. On Wi-Fi, use the computer's LAN address for port 3000 and ensure Windows Firewall permits the phone to reach Supabase on port 54521 too.
+
+   For USB-only testing, set `$env:BOUNCER_DEV_HOST = '127.0.0.1'` in the terminal before starting the local development server. The USB forwards still reach the laptop loopback listeners.
 5. In Studio's SQL Editor, verify the registration without displaying the token:
 
    ```sql
@@ -186,4 +188,4 @@ This demo roster uses placeholder identities (`Employee 001`, etc.). The first r
 
 The linked Android employee session now checks for active Supabase incidents when Bouncer opens or returns to the foreground. If one is active, the app displays its server-stored title and instructions and waits for the employee to select **Acknowledge and take action**. It re-registers the saved phone token on startup so older local sessions also retain the installation ID required for phone-bound acknowledgement. If more than one incident is active for the employee, Bouncer presents each for an explicit choice.
 
-This path is not yet reachable through a Supabase push notification: the transactional outbox has no sender, and the manager page still does not expose declaration. Location reports, Report safe, manager accountability, and resolution are also not connected to Supabase. Use the existing local synthetic controls for those separate prototype checks. Do not create persistent test incidents in the database until the audited resolution/cancellation path is available, since an active incident cannot currently be ended through the product UI. This spike is not ready for real employee data.
+The [Supabase push worker and synthetic lifecycle exercise](../supabase/README.md#automatic-incident-push-worker) cover initial alerts and end notices. The authenticated manager UI does not expose declaration, manual accountability, or resolution. The synthetic exercise uses the site-scoped RPCs for those actions. Location reports and **Report safe** still use the separate local prototype.

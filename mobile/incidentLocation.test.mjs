@@ -1,6 +1,22 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createLocationReport, isLocationTaskForActiveIncident } from './incidentLocation.mjs';
+import { createLocationReport, isLocationTaskForActiveIncident, requestLocationPermissionIfAvailable } from './incidentLocation.mjs';
+
+test('only requests location permission when Android can show the prompt', async () => {
+  const granted = { granted: true, canAskAgain: true };
+  const blocked = { granted: false, canAskAgain: false };
+  const askable = { granted: false, canAskAgain: true };
+  let requests = 0;
+  const request = async () => {
+    requests += 1;
+    return granted;
+  };
+  assert.equal(await requestLocationPermissionIfAvailable(granted, request), granted);
+  assert.equal(await requestLocationPermissionIfAvailable(blocked, request), blocked);
+  assert.equal(requests, 0);
+  assert.equal(await requestLocationPermissionIfAvailable(askable, request), granted);
+  assert.equal(requests, 1);
+});
 
 test('location task continues only for the same server-confirmed active incident', () => {
   assert.equal(isLocationTaskForActiveIncident({ ok: true, incident: { id: 'inc-1' }, acknowledgedAt: new Date().toISOString() }, 'inc-1'), true);

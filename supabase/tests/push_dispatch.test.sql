@@ -1,6 +1,6 @@
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(20);
+select plan(34);
 create temporary table test_incident_ids (id uuid);
 create temporary table claimed_deliveries (
   delivery_id uuid, expo_push_token text, incident_id uuid,
@@ -125,10 +125,14 @@ select is((select provider_error from public.push_deliveries
 update public.push_deliveries set lease_expires_at = now() - interval '1 second'
 where device_installation_id = 'd9000000-0000-4000-8000-000000000003'
   and incident_id = (select id from pg_temp.test_incident_ids);
+select ok(not has_function_privilege('authenticated', 'public.claim_queued_incident_push_deliveries()', 'execute'),
+  'authenticated clients cannot run the queue worker');
+select ok(not has_function_privilege('anon', 'public.claim_queued_incident_push_deliveries()', 'execute'),
+  'anonymous clients cannot run the queue worker');
 set local role service_role;
-select is((select count(*)::integer from public.claim_incident_push_deliveries(
-  (select id from pg_temp.test_incident_ids), 'd4000000-0000-4000-8000-000000000001', 'incident'
-)), 0, 'expired sending lease becomes unknown and is not automatically resent');
+select is((select count(*)::integer from public.claim_queued_incident_push_deliveries()
+  where incident_id = (select id from pg_temp.test_incident_ids)), 0,
+  'expired sending lease becomes unknown and is not automatically resent');
 reset role;
 select is((select state from public.push_deliveries
   where device_installation_id = 'd9000000-0000-4000-8000-000000000003'
@@ -138,6 +142,77 @@ select is((select count(*)::integer from public.incident_events
   where incident_id = (select id from pg_temp.test_incident_ids)
     and event_type = 'notification_provider_unknown'), 1,
   'expired lease adds an auditable unknown delivery outcome');
+
+set local role authenticated;
+select public.end_workplace_incident(
+  (select id from pg_temp.test_incident_ids), 'aborted', 'Synthetic exercise ended', false
+);
+reset role;
+set local role service_role;
+select is((select count(*)::integer from public.claim_queued_incident_push_deliveries()
+  where incident_id = (select id from pg_temp.test_incident_ids)
+    and notification_kind = 'resolution' and incident_status = 'aborted'), 2,
+  'the worker claims terminal notices for active phones without a manager session');
+select is((select count(*)::integer from public.claim_queued_incident_push_deliveries()
+  where incident_id = (select id from pg_temp.test_incident_ids)), 0,
+  'the worker cannot claim leased terminal notices again');
+reset role;
+select is((select count(*)::integer from public.push_deliveries
+  where incident_id = (select id from pg_temp.test_incident_ids)
+    and notification_kind = 'resolution' and state = 'sending' and requested_by is null), 2,
+  'worker dispatch does not impersonate a manager');
+
+delete from pg_temp.test_incident_ids;
+set local role authenticated;
+insert into pg_temp.test_incident_ids (id)
+select public.declare_workplace_incident(
+  'd6000000-0000-4000-8000-000000000001', 'd8000000-0000-4000-8000-000000000001'
+);
+reset role;
+set local role service_role;
+select is((select count(*)::integer from public.claim_queued_incident_push_deliveries()
+  where incident_id = (select id from pg_temp.test_incident_ids)
+    and notification_kind = 'incident' and incident_status = 'active'), 2,
+  'the worker claims initial alerts for the new active incident');
+reset role;
+
+select set_config('request.jwt.claim.sub', 'd4000000-0000-4000-8000-000000000002', true);
+set local role authenticated;
+select is(public.get_my_active_incidents() -> 0 ->> 'incidentId',
+  (select id::text from pg_temp.test_incident_ids), 'the linked employee retrieves the automatically dispatched incident');
+select ok(public.acknowledge_my_incident(
+  (select id from pg_temp.test_incident_ids), 'd9000000-0000-4000-8000-000000000001'
+) is not null, 'the employee acknowledges through their phone installation without submitting location');
+select ok(public.get_my_active_incidents() -> 0 ->> 'acknowledgedAt' is not null,
+  'the employee sees server-confirmed acknowledgement on a later refresh');
+reset role;
+select is((select count(*)::integer from public.location_observations l
+  join public.incident_roster r on r.id = l.incident_roster_id
+  where r.incident_id = (select id from pg_temp.test_incident_ids)), 0,
+  'acknowledgement records no location observation');
+
+select set_config('request.jwt.claim.sub', 'd4000000-0000-4000-8000-000000000001', true);
+set local role authenticated;
+select is(public.record_manager_accountability(
+  (select id from pg_temp.test_incident_ids), 'd7000000-0000-4000-8000-000000000001',
+  'manager_marked_safe', 'Confirmed by the floor warden'
+), true, 'the manager records manual accountability independently of the acknowledgement');
+select is(public.end_workplace_incident(
+  (select id from pg_temp.test_incident_ids), 'resolved', 'Hazard clearance confirmed by the fire warden', true
+), true, 'the manager resolves the incident after explicit hazard clearance');
+reset role;
+set local role service_role;
+select is((select count(*)::integer from public.claim_queued_incident_push_deliveries()
+  where incident_id = (select id from pg_temp.test_incident_ids)
+    and notification_kind = 'resolution' and incident_status = 'resolved'), 2,
+  'the automatic worker claims the resolved notice for each eligible phone');
+reset role;
+
+select set_config('request.jwt.claim.sub', 'd4000000-0000-4000-8000-000000000002', true);
+set local role authenticated;
+select is(public.get_my_active_incidents(), '[]'::jsonb,
+  'the employee sees no active incident after reconnecting even without opening the end notice');
+reset role;
 
 select * from finish();
 rollback;

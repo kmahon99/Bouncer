@@ -7,6 +7,7 @@ import { advanceIncidentEscalation } from './incidentEscalation.mjs';
 import { getSupabasePublicConfig } from './supabaseManagerConfig.mjs';
 
 const port = Number(process.env.PORT ?? 3000);
+const host = process.env.BOUNCER_DEV_HOST ?? '0.0.0.0';
 const devices = new Map();
 const incidents = new Map();
 const employees = [
@@ -320,8 +321,9 @@ const escalationTimer = setInterval(() => {
 }, 1_000);
 escalationTimer.unref();
 
-server.listen(port, '0.0.0.0', () => {
-  console.log(`Bouncer spike server listening on http://0.0.0.0:${port}`);
+server.listen(port, host, () => {
+  const { address, port: boundPort } = server.address();
+  console.log(`Bouncer spike server listening on http://${address}:${boundPort}`);
   console.log('Local prototype only: unauthenticated, in-memory, and not for production use.');
 });
 

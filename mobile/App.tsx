@@ -6,12 +6,12 @@ import * as Notifications from 'expo-notifications';
 import { AndroidImportance } from 'expo-notifications';
 import * as SecureStore from 'expo-secure-store';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { AppState, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { AppState, Linking, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { evaluateAssemblyAreaReport, type AssemblyArea } from './assemblySafety.mjs';
 import { getFreshLocation } from './freshLocation.mjs';
-import { createIncidentSessionStore, getActiveIncident, normalizeApiUrl, postIncidentAcknowledgement } from './incidentSession.mjs';
+import { createIncidentSessionStore, getActiveIncident, loadActiveIncidentForSession, normalizeApiUrl, postIncidentAcknowledgement } from './incidentSession.mjs';
 import { createEmployeeDeviceRegistrar, resolveSupabaseUrlForDevice } from './employeeDeviceRegistration.mjs';
-import { getSupabaseTerminalAction, normalizeEmployeeIncident, normalizeEmployeeIncidents } from './supabaseEmployeeIncident.mjs';
+import { getSupabaseTerminalAction, normalizeEmployeeIncidents } from './supabaseEmployeeIncident.mjs';
 import { isIncidentLocationTaskRunning, startIncidentLocationTask, stopIncidentLocationTask } from './incidentLocationTask';
 
 type Incident = {
@@ -288,13 +288,13 @@ export default function App() {
   const enableIncidentLocation = async () => {
     if (!incident || acknowledgementState !== 'confirmed' || !pushToken) return;
     setTrackingState('starting');
-    setTrackingMessage('Android will ask for background location permission. If granted, Bouncer reports intermittent location only while this incident is active. You can decline and remain acknowledged; management will need to account for you manually.');
+    setTrackingMessage('Checking Android location permissions. If granted, Bouncer shares intermittent reports only while this incident is active.');
     try {
       const result = await startIncidentLocationTask(incident.id, normalizedApiUrl, pushToken);
       if (result.status === 'permission_denied') {
         setTrackingState('permission_denied');
         await postTrackingState(incident.id, 'permission_denied');
-        setTrackingMessage('Background location permission was not granted. Your acknowledgement remains recorded; management will need to account for you manually.');
+        setTrackingMessage('Location is not shared. Your acknowledgement remains recorded. To share, open Android app settings, choose Permissions > Location > Allow all the time, then return and tap Enable incident location sharing.');
         return;
       }
       setTrackingState('active');
@@ -401,19 +401,17 @@ export default function App() {
 
     setActiveIncidentChecked(false);
     const incidentAtRequestStart = activeIncidentRef.current?.id ?? null;
-    if (employeeRegistrar.current) {
-      try {
-        const active = normalizeEmployeeIncidents(await employeeRegistrar.current.getActiveIncidents());
-        const current = activeIncidentRef.current;
-        if (active.length === 0) {
-          setActiveIncidentChoices([]);
-          if (current?.source === 'supabase' && current.id === incidentAtRequestStart) {
-            setIncident(null);
-            setTrackingState('stopped');
-            setResolvedNotice(`${current.title} is no longer active on the server. Check with management if you need help.`);
-            handledIncidentIds.current.delete(current.id);
-          }
-        } else if (active.length > 1 && !active.some((item) => item.id === current?.id)) {
+    const registrar = employeeRegistrar.current;
+    try {
+      const lookup = await loadActiveIncidentForSession(
+        registrar ? async () => normalizeEmployeeIncidents(await registrar.getActiveIncidents()) : null,
+        () => getActiveIncident({ apiUrl: normalizedApiUrl, device: pushToken }),
+      );
+      if (employeeRegistrar.current !== registrar) return;
+      const current = activeIncidentRef.current;
+      if (lookup.source === 'supabase') {
+        const active = lookup.incidents;
+        if (active.length > 1 && !active.some((item) => item.id === current?.id)) {
           setIncident(null);
           setActiveIncidentChoices(active);
         } else {
@@ -424,50 +422,53 @@ export default function App() {
             await handleIncidentOpen(selected, selected.acknowledgedAt);
           }
         }
-        setActiveIncidentChecked(true);
-        return;
-      } catch (error) {
-        setPushStatus(`Could not check your active Bouncer incident. ${error instanceof Error ? error.message : ''}`.trim());
-        setActiveIncidentChecked(true);
         return;
       }
-    }
-    const result = await getActiveIncident({ apiUrl: normalizedApiUrl, device: pushToken });
-    if (!result.ok) {
-      setPushStatus(`Could not check for an active incident. ${result.error}`);
-      setActiveIncidentChecked(true);
-      return;
-    }
-
-    if (result.serverNow) {
-      const serverNowMs = Date.parse(result.serverNow);
-      if (Number.isFinite(serverNowMs)) serverClockOffsetMs.current = serverNowMs - Date.now();
-    }
-
-    const current = activeIncidentRef.current;
-    if (!result.incident) {
-      void stopIncidentLocationTask(undefined, normalizedApiUrl, pushToken);
-      if (current && current.id === incidentAtRequestStart) {
+      setActiveIncidentChoices([]);
+      const result = lookup.result;
+      if (current?.source === 'supabase' && registrar && current.id === incidentAtRequestStart) {
         setTrackingState('stopped');
         setIncident(null);
         setResolvedNotice(`${current.title} is no longer active on the server. Check with management if you need help.`);
         handledIncidentIds.current.delete(current.id);
       }
-      setActiveIncidentChecked(true);
-      return;
-    }
+      if (!result.ok) {
+        if (!registrar || (current && current.source !== 'supabase')) {
+          setPushStatus(`Could not check for an active demo incident. ${result.error}`);
+        }
+        return;
+      }
 
-    const active = result.incident as Incident;
-    if (typeof active.id !== 'string' || typeof active.title !== 'string' || typeof active.protocol !== 'string') {
-      setPushStatus('The server returned an invalid active incident. Ask management to check the admin page.');
-      setActiveIncidentChecked(true);
-      return;
+      if (result.serverNow) {
+        const serverNowMs = Date.parse(result.serverNow);
+        if (Number.isFinite(serverNowMs)) serverClockOffsetMs.current = serverNowMs - Date.now();
+      }
+      if (!result.incident) {
+        void stopIncidentLocationTask(undefined, normalizedApiUrl, pushToken);
+        if (current && current.source !== 'supabase' && current.id === incidentAtRequestStart) {
+          setTrackingState('stopped');
+          setIncident(null);
+          setResolvedNotice(`${current.title} is no longer active on the server. Check with management if you need help.`);
+          handledIncidentIds.current.delete(current.id);
+        }
+        return;
+      }
+      const active = result.incident as Incident;
+      if (typeof active.id !== 'string' || typeof active.title !== 'string' || typeof active.protocol !== 'string') {
+        setPushStatus('The server returned an invalid active demo incident. Ask management to check the admin page.');
+        return;
+      }
+      if (!handledIncidentIds.current.has(active.id)) {
+        handledIncidentIds.current.add(active.id);
+        await handleIncidentOpen(active, result.acknowledgedAt, result.serverNow);
+      }
+    } catch (error) {
+      if (employeeRegistrar.current === registrar) {
+        setPushStatus(`Could not check your active Bouncer incident. ${error instanceof Error ? error.message : ''}`.trim());
+      }
+    } finally {
+      if (employeeRegistrar.current === registrar) setActiveIncidentChecked(true);
     }
-    if (!handledIncidentIds.current.has(active.id)) {
-      handledIncidentIds.current.add(active.id);
-      await handleIncidentOpen(active, result.acknowledgedAt, result.serverNow);
-    }
-    setActiveIncidentChecked(true);
   }, [handleIncidentOpen, normalizedApiUrl, pushToken, sessionRestored]);
 
   useEffect(() => {
@@ -578,7 +579,6 @@ export default function App() {
         publicKey: config.publicKey,
         sessionStore: SecureStore,
       });
-      employeeRegistrar.current = registrar;
       let identity = await registrar.loadSession();
       if (!identity) {
         identity = await registrar.signIn({ email: employeeEmail, password: employeePassword });
@@ -588,6 +588,7 @@ export default function App() {
         platform: Platform.OS,
         deviceName: Constants.deviceName ?? 'Android phone',
       });
+      employeeRegistrar.current = registrar;
       setEmployeeEmail(identity.email);
       setEmployeePassword('');
       setCompanyEmployeeLinked(true);
@@ -807,6 +808,15 @@ export default function App() {
             ) : null}
             {trackingState === 'active' && !trackingMessage ? <Text style={styles.reportedText}>Incident location sharing is active.</Text> : null}
             {trackingMessage ? <Text accessibilityLiveRegion="polite" style={trackingState === 'active' ? styles.reportedText : styles.safeReportMessage}>{trackingMessage}</Text> : null}
+            {Platform.OS === 'android' && trackingState === 'permission_denied' ? (
+              <Pressable accessibilityRole="button" onPress={() => {
+                void Linking.openSettings().catch(() => {
+                  setTrackingMessage('Open Android Settings > Apps > Bouncer > Permissions > Location, then return and try again. Your acknowledgement remains recorded.');
+                });
+              }} style={styles.retryButton}>
+                <Text style={styles.retryButtonText}>Open Android app settings</Text>
+              </Pressable>
+            ) : null}
             {acknowledgementState === 'confirmed' && trackingState !== 'active' ? (
               <Pressable accessibilityRole="button" disabled={trackingState === 'starting'} onPress={() => void enableIncidentLocation()} style={[styles.safeButton, trackingState === 'starting' && styles.disabledButton]}>
                 <Text style={styles.safeButtonText}>{trackingState === 'starting' ? 'Starting location sharing…' : 'Enable incident location sharing'}</Text>

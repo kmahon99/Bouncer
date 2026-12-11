@@ -42,18 +42,33 @@ export async function handleDispatchRequest(request, { env, fetchImpl = fetch })
   const user = await authResponse.json().catch(() => null);
   if (typeof user?.id !== 'string' || !uuidPattern.test(user.id)) return json({ error: 'unauthorized' }, 401);
 
+  return dispatchBatch({
+    env, fetchImpl, claimRpc: 'claim_incident_push_deliveries',
+    claimArgs: {
+      p_incident_id: body.incidentId,
+      p_actor_user_id: user.id,
+      p_notification_kind: notificationKind,
+    },
+  });
+}
+
+export function dispatchQueuedIncidentPush({ env, fetchImpl = fetch }) {
+  return dispatchBatch({ env, fetchImpl, claimRpc: 'claim_queued_incident_push_deliveries', claimArgs: {} });
+}
+
+async function dispatchBatch({ env, fetchImpl, claimRpc, claimArgs }) {
+  const { SUPABASE_URL: supabaseUrl, SUPABASE_SERVICE_ROLE_KEY: serviceKey, EXPO_ACCESS_TOKEN: expoAccessToken } = env;
+  if (!supabaseUrl || !serviceKey || !expoAccessToken) return json({ error: 'sender_not_configured' }, 503);
+
   const supabaseHeaders = {
     apikey: serviceKey,
     authorization: `Bearer ${serviceKey}`,
     'content-type': 'application/json',
   };
-  const claimResponse = await fetchImpl(`${supabaseUrl}/rest/v1/rpc/claim_incident_push_deliveries`, {
+  const claimResponse = await fetchImpl(`${supabaseUrl}/rest/v1/rpc/${claimRpc}`, {
     method: 'POST', headers: supabaseHeaders,
-    body: JSON.stringify({
-      p_incident_id: body.incidentId,
-      p_actor_user_id: user.id,
-      p_notification_kind: notificationKind,
-    }),
+    body: JSON.stringify(claimArgs),
+    signal: AbortSignal.timeout(15_000),
   }).catch(() => null);
   if (!claimResponse?.ok) {
     const forbidden = claimResponse?.status === 400 || claimResponse?.status === 403;
@@ -78,6 +93,7 @@ export async function handleDispatchRequest(request, { env, fetchImpl = fetch })
         authorization: `Bearer ${expoAccessToken}`,
       },
       body: JSON.stringify(messages),
+      signal: AbortSignal.timeout(30_000),
     });
     if (!expoResponse.ok) {
       outcomes = deliveries.map(() => ({ state: 'provider_unknown', ticketId: null, errorCode: `expo_http_${expoResponse.status}` }));
@@ -93,6 +109,7 @@ export async function handleDispatchRequest(request, { env, fetchImpl = fetch })
     const outcome = outcomes[index];
     const response = await fetchImpl(`${supabaseUrl}/rest/v1/rpc/complete_incident_push_delivery`, {
       method: 'POST', headers: supabaseHeaders,
+      signal: AbortSignal.timeout(15_000),
       body: JSON.stringify({
         p_delivery_id: delivery.delivery_id,
         p_state: outcome.state,

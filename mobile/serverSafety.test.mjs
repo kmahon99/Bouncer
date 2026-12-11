@@ -23,11 +23,15 @@ test('local incident service records only accepted employee safe reports and exp
   ], { env: {
     ...process.env,
     PORT: String(port),
+    BOUNCER_DEV_HOST: '127.0.0.1',
     SUPABASE_URL: 'http://127.0.0.1:54321',
     SUPABASE_PUBLISHABLE_KEY: 'sb_publishable_test-key',
     SUPABASE_SERVICE_ROLE_KEY: 'service-role-key-must-never-be-exposed',
   }, stdio: ['ignore', 'pipe', 'pipe'] });
   let startupError = '';
+  let startupOutput = '';
+  child.stdout.setEncoding('utf8');
+  child.stdout.on('data', (chunk) => { startupOutput += chunk; });
   child.stderr.setEncoding('utf8');
   child.stderr.on('data', (chunk) => { startupError += chunk; });
   t.after(() => child.kill());
@@ -41,6 +45,7 @@ test('local incident service records only accepted employee safe reports and exp
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
   assert.equal(ready, true, `local API should start. ${startupError}`);
+  assert.match(startupOutput, /listening on http:\/\/127\.0\.0\.1:/);
 
   const adminConfigResponse = await fetch(`${serverUrl}/api/admin/config`);
   const adminConfig = await adminConfigResponse.json();

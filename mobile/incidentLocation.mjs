@@ -18,3 +18,8 @@ export function createLocationReport(location, serverNow, localNow = Date.now())
     capturedAt: new Date(location.timestamp + offset).toISOString(),
   };
 }
+
+export async function requestLocationPermissionIfAvailable(permission, request) {
+  if (permission.granted || !permission.canAskAgain) return permission;
+  return request();
+}

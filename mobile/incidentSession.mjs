@@ -62,6 +62,20 @@ export async function getActiveIncident({ apiUrl, device, fetchImpl = globalThis
 }
 
 /**
+ * @template Incident, LocalResult
+ * @param {(() => Promise<Incident[]>) | null} loadAuthenticated
+ * @param {() => Promise<LocalResult>} loadLocal
+ * @returns {Promise<{ source: 'supabase', incidents: Incident[] } | { source: 'local', result: LocalResult }>}
+ */
+export async function loadActiveIncidentForSession(loadAuthenticated, loadLocal) {
+  if (loadAuthenticated) {
+    const incidents = await loadAuthenticated();
+    if (incidents.length) return { source: 'supabase', incidents };
+  }
+  return { source: 'local', result: await loadLocal() };
+}
+
+/**
  * @param {{ apiUrl: string, incidentId: string, device: string | null, acknowledgedAt?: string, fetchImpl?: typeof fetch }} options
  * @returns {Promise<{ ok: true, acknowledgedAt: string, serverNow?: string } | { ok: false, error: string }>}
  */

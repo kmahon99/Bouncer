@@ -1,6 +1,22 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createIncidentSessionStore, getActiveIncident, postIncidentAcknowledgement } from './incidentSession.mjs';
+import { createIncidentSessionStore, getActiveIncident, loadActiveIncidentForSession, postIncidentAcknowledgement } from './incidentSession.mjs';
+
+test('a newly signed-in employee can recover an active registered-device demo incident', async () => {
+  const demo = { ok: true, incident: { id: 'demo-drill' }, acknowledgedAt: '2026-12-11T09:00:00Z' };
+  assert.deepEqual(await loadActiveIncidentForSession(async () => [], async () => demo), {
+    source: 'local', result: demo,
+  });
+});
+
+test('authenticated incident results take precedence and auth failures do not fall back', async () => {
+  const incidents = [{ id: 'authenticated-drill' }];
+  const unexpectedDemo = async () => assert.fail('local demo should not be queried');
+  assert.deepEqual(await loadActiveIncidentForSession(async () => incidents, unexpectedDemo), {
+    source: 'supabase', incidents,
+  });
+  await assert.rejects(loadActiveIncidentForSession(async () => { throw new Error('auth unavailable'); }, unexpectedDemo), /auth unavailable/);
+});
 
 function createMemorySecureStore() {
   const values = new Map();

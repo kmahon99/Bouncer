@@ -2,7 +2,7 @@ import * as Location from 'expo-location';
 import * as SecureStore from 'expo-secure-store';
 import * as TaskManager from 'expo-task-manager';
 import { Platform } from 'react-native';
-import { ACTIVE_INCIDENT_LOCATION_KEY, createLocationReport, INCIDENT_LOCATION_TASK_NAME, isLocationTaskForActiveIncident } from './incidentLocation.mjs';
+import { ACTIVE_INCIDENT_LOCATION_KEY, createLocationReport, INCIDENT_LOCATION_TASK_NAME, isLocationTaskForActiveIncident, requestLocationPermissionIfAvailable } from './incidentLocation.mjs';
 import { INCIDENT_API_URL_KEY, INCIDENT_PUSH_TOKEN_KEY, getActiveIncident, normalizeApiUrl } from './incidentSession.mjs';
 
 TaskManager.defineTask(INCIDENT_LOCATION_TASK_NAME, async ({ data, error }) => {
@@ -48,11 +48,11 @@ export async function startIncidentLocationTask(incidentId: string, apiUrlValue:
   }
 
   const foreground = await Location.getForegroundPermissionsAsync();
-  const foregroundPermission = foreground.granted ? foreground : await Location.requestForegroundPermissionsAsync();
+  const foregroundPermission = await requestLocationPermissionIfAvailable(foreground, Location.requestForegroundPermissionsAsync);
   if (!foregroundPermission.granted) return { status: 'permission_denied' as const };
 
   const background = await Location.getBackgroundPermissionsAsync();
-  const backgroundPermission = background.granted ? background : await Location.requestBackgroundPermissionsAsync();
+  const backgroundPermission = await requestLocationPermissionIfAvailable(background, Location.requestBackgroundPermissionsAsync);
   if (!backgroundPermission.granted) return { status: 'permission_denied' as const };
 
   const previousIncident = await SecureStore.getItemAsync(ACTIVE_INCIDENT_LOCATION_KEY);
