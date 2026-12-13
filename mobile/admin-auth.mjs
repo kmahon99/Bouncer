@@ -1,4 +1,4 @@
-import { createSupabaseManagerClient } from './supabaseManager.mjs';
+import { createSupabaseManagerClient, getWorkstationCheckInFreshness, WORKSTATION_CHECK_IN_STALE_MINUTES } from './supabaseManager.mjs';
 import { filterIncidentRoster } from './manifestActions.mjs';
 
 const status = document.querySelector('#auth-status');
@@ -8,6 +8,10 @@ const submitButton = document.querySelector('#auth-submit');
 const workplaceRosterStatus = document.querySelector('#roster-status');
 const workplaceRosterList = document.querySelector('#roster-list');
 const workplaceRosterRefresh = document.querySelector('#refresh-workplace-roster');
+const workstationRefresh = document.querySelector('#refresh-workstation-enrollments');
+const workstationStatus = document.querySelector('#workstation-enrollment-status');
+const workstationRefreshTime = document.querySelector('#workstation-refresh-time');
+const workstationFreshnessNote = document.querySelector('#workstation-check-in-freshness-note');
 const incidentStatus = document.querySelector('#site-incidents-status');
 const incidentList = document.querySelector('#site-incidents-list');
 const incidentRefresh = document.querySelector('#refresh-site-incidents');
@@ -92,7 +96,10 @@ document.querySelector('#auth-signout').addEventListener('click', async () => {
   workplaceRosterRefresh.disabled = true;
   workplaceRosterStatus.textContent = 'Select an assigned workplace to load its employee roster.';
   document.querySelector('#workstation-enrollment-list').replaceChildren();
-  document.querySelector('#workstation-enrollment-status').textContent = 'Sign in and select an assigned workplace to view workstation requests.';
+  workstationRefresh.disabled = true;
+  workstationRefreshTime.textContent = '';
+  workstationFreshnessNote.hidden = true;
+  workstationStatus.textContent = 'Sign in and select an assigned workplace to view workstation requests.';
   document.querySelector('#admin-site-select').replaceChildren();
   document.querySelector('#admin-site-select').disabled = true;
   status.textContent = 'Signed out. Your administrator session has been cleared.';
@@ -107,8 +114,10 @@ document.querySelector('#admin-site-select').addEventListener('change', async (e
   workplaceRosterList.replaceChildren();
   workplaceRosterRefresh.disabled = true;
   const workstationList = document.querySelector('#workstation-enrollment-list');
-  const workstationStatus = document.querySelector('#workstation-enrollment-status');
   workstationList.replaceChildren();
+  workstationRefresh.disabled = true;
+  workstationRefreshTime.textContent = '';
+  workstationFreshnessNote.hidden = true;
   sitePolicies = [];
   document.querySelector('#policy-fields').hidden = true;
   document.querySelector('#published-policy-summary').textContent = '';
@@ -143,6 +152,7 @@ document.querySelector('#admin-site-select').addEventListener('change', async (e
     if (siteSelect.selectedOptions[0] === selectedSite) {
       siteSelect.disabled = false;
       workplaceRosterRefresh.disabled = false;
+      workstationRefresh.disabled = false;
     }
   }
 });
@@ -162,6 +172,24 @@ workplaceRosterRefresh.addEventListener('click', async () => {
     }
   } finally {
     if (siteSelect.selectedOptions[0] === selectedSite) workplaceRosterRefresh.disabled = false;
+  }
+});
+
+workstationRefresh.addEventListener('click', async () => {
+  const siteSelect = document.querySelector('#admin-site-select');
+  const selectedSite = siteSelect.selectedOptions[0];
+  if (!selectedSite?.value) return;
+  workstationRefresh.disabled = true;
+  workstationStatus.textContent = 'Refreshing workstation records…';
+  try {
+    const enrollments = await client.loadSiteWorkstationEnrollments(selectedSite.value);
+    if (siteSelect.selectedOptions[0] === selectedSite) renderWorkstationEnrollments(selectedSite.value, enrollments);
+  } catch {
+    if (siteSelect.selectedOptions[0] === selectedSite) {
+      workstationStatus.textContent = 'Could not refresh workstations. Displayed records may be out of date.';
+    }
+  } finally {
+    if (siteSelect.selectedOptions[0] === selectedSite) workstationRefresh.disabled = false;
   }
 });
 
@@ -565,6 +593,12 @@ function renderManagerContext(context) {
 }
 
 function renderWorkstationEnrollments(workplaceId, enrollments) {
+  const asOf = Date.now();
+  workstationRefreshTime.textContent = `List refreshed ${new Date(asOf).toLocaleTimeString()}`;
+  workstationFreshnessNote.hidden = !enrollments.some((enrollment) =>
+    enrollment.status === 'approved' && enrollment.active && enrollment.employeeActive);
+  workstationFreshnessNote.textContent =
+    `Check-in freshness is assessed when the list refreshes. A check-in is stale at ${WORKSTATION_CHECK_IN_STALE_MINUTES} minutes. Current connection is unknown.`;
   const status = document.querySelector('#workstation-enrollment-status');
   const list = document.querySelector('#workstation-enrollment-list');
   list.replaceChildren();
@@ -583,10 +617,20 @@ function renderWorkstationEnrollments(workplaceId, enrollments) {
     const state = document.createElement('small');
     state.textContent = `Status: ${enrollment.status} · Requested ${formatEnrollmentTime(enrollment.requestedAt)}`;
     item.append(title, employee, state);
-    if (enrollment.lastSeenAt) {
-      const lastSeen = document.createElement('small');
-      lastSeen.textContent = `Last connected ${formatEnrollmentTime(enrollment.lastSeenAt)}`;
-      item.append(lastSeen);
+    if (enrollment.status === 'approved' && enrollment.active && enrollment.employeeActive) {
+      const freshness = getWorkstationCheckInFreshness(enrollment.checkedInAt, asOf);
+      const badge = document.createElement('span');
+      badge.className = freshness === 'stale' ? 'pill amber' : 'pill gray';
+      badge.textContent = { recent: 'Recent check-in', stale: 'Stale check-in', unknown: 'Check-in freshness unknown' }[freshness];
+      const checkIn = document.createElement('small');
+      if (!enrollment.checkInAvailable) {
+        checkIn.textContent = 'Authenticated check-in data unavailable.';
+      } else if (enrollment.checkedInAt) {
+        checkIn.textContent = `Last authenticated check-in ${formatEnrollmentTime(enrollment.checkedInAt)}`;
+      } else {
+        checkIn.textContent = 'No authenticated check-in recorded for the current credential.';
+      }
+      item.append(badge, checkIn);
     }
     if (enrollment.reviewReason) {
       const reason = document.createElement('small');

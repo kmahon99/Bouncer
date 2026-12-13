@@ -17,7 +17,7 @@ export async function handleWorkstationCheckIn(request, { env, fetchImpl = fetch
   if (!supabaseUrl || !serviceKey) return json({ error: 'temporarily_unavailable' }, 503);
 
   const hash = await sha256Hex(credential);
-  const response = await fetchImpl(`${supabaseUrl.replace(/\/$/, '')}/rest/v1/rpc/check_workstation_credential`, {
+  const response = await fetchImpl(`${supabaseUrl.replace(/\/$/, '')}/rest/v1/rpc/check_workstation_incidents`, {
     method: 'POST',
     headers: {
       apikey: serviceKey,
@@ -33,11 +33,23 @@ export async function handleWorkstationCheckIn(request, { env, fetchImpl = fetch
       typeof identity.checked_in_at !== 'string') {
     return json({ error: 'unauthorized' }, 401);
   }
+  if (!Array.isArray(identity.active_incidents) || identity.active_incidents.some((incident) =>
+    !incident || !['incident_id', 'workplace_id', 'workplace_name', 'title', 'instructions']
+      .every((field) => typeof incident[field] === 'string' && incident[field].trim()))) {
+    return json({ error: 'temporarily_unavailable' }, 503);
+  }
 
   return json({
     installationId: identity.installation_id,
     state: identity.state,
     checkedInAt: identity.checked_in_at,
+    activeIncidents: identity.active_incidents.map((incident) => ({
+      incidentId: incident.incident_id,
+      workplaceId: incident.workplace_id,
+      workplaceName: incident.workplace_name,
+      title: incident.title,
+      instructions: incident.instructions,
+    })),
   });
 }
 
@@ -49,6 +61,6 @@ async function sha256Hex(value) {
 function json(value, status = 200) {
   return new Response(JSON.stringify(value), {
     status,
-    headers: { ...corsHeaders, 'content-type': 'application/json' },
+    headers: { ...corsHeaders, 'content-type': 'application/json', 'cache-control': 'no-store' },
   });
 }

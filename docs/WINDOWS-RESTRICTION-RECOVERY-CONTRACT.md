@@ -2,13 +2,13 @@
 
 Status: Draft; MVP restriction and recovery direction agreed, baseline validation pending  
 Related stories: BOU-050, BOU-051  
-Last updated: 2026-12-01
+Last updated: 2026-12-13
 
 ## Purpose and limit
 
 Bouncer's Windows component is intended to reduce work-related distraction during an active site incident and display the required response. It is not a Windows security boundary, kiosk, endpoint protection product, or replacement for the operating system's lock screen, company device management, emergency alarms, or site procedures.
 
-The current Avalonia prototype opens a topmost overlay during application startup. It has no authenticated incident channel, durable incident state, local recovery flow, or validated Windows support baseline. It must not be installed on employee devices or relied on during an emergency.
+The current Avalonia prototype displays instructions in its ordinary window after an authenticated workstation check-in. It has no restriction, configured service or automatic startup, dedicated recovery flow, or validated managed-device baseline. Use it for synthetic testing only.
 
 Local prototype check (2026-12-01): The overlay opened on the development desktop and did not close or modify other processes. Task Manager appeared behind the topmost overlay; the user was still able to exit using Alt+Tab. This demonstrates a manual local escape path on this one machine, not a supported or validated recovery mechanism.
 
@@ -32,11 +32,25 @@ Local prototype check (2026-12-01): The overlay opened on the development deskto
 - Ordinary employees must not be able to release an active incident using an unauthenticated endpoint, guessed code, or stale release command. They must retain operating-system emergency controls and access to the evacuation instructions.
 - If the process exits or crashes, it cannot honestly claim to be restricting the device. A managed supervisor may restart it, but restart behavior and user-visible state require platform validation.
 
+## Offline recovery procedure
+
+1. Follow the site emergency procedure. Recover the workstation only when it is safe to do so. Use normal Windows security controls and an authorized local IT identity that can elevate while Bouncer is unreachable. The pilot runbook must identify a separate approved recovery route if the interactive session or local elevation is unavailable.
+2. From an elevated PowerShell session, use `Get-Process` to identify the Bouncer PID and check its executable path against the approved installation. Confirm the full path, build provenance, and expected session. Target only that process. If there is a managed supervisor, use the approved maintenance hold first and verify it stays stopped. The current prototype has no supervisor.
+3. Record an attempt in the Windows Application log or approved local IT incident record. Include the Windows actor, workstation or installation identifier, known incident identifier when available, UTC timestamp, reason, and target process. Use a correlation identifier to link the outcome. If application logging fails, record the action through the approved IT fallback without delaying authorized recovery.
+4. Close the verified process. If it is unresponsive, recheck its identity before terminating it by PID. Verify it exits, the Windows desktop is usable, and the process stays stopped. Record the outcome, including any failure. A local stop does not resolve the site incident and does not change Windows policy or remove enrollment.
+5. Once IT ends the maintenance hold, resume in the ordinary employee session. Verify an authenticated check-in and current incident state before allowing any future restriction. Reconcile the local record with the server audit after connectivity returns. Automated audit reconciliation is a future requirement.
+
+The synthetic exercise targets the display-only build on Windows 11 Home 25H2 (build 26200), using a loopback proxy to isolate its connection while leaving the underlying service available. The acceptance checks are genuine Windows administrator elevation, a failed connection through the agent endpoint, exit of the verified process, correlated local audit events, and restoration of the test connection. Validate the managed-device installation, role separation, desktop access, restart behavior, and audit reconciliation separately before enabling restriction.
+
+On 2026-12-13, an elevated Windows PowerShell session verified that the agent's proxy port refused a TCP connection while the direct Supabase health check returned HTTP 200. It stopped the exact synthetic Bouncer process and verified its exit. `eventcreate.exe` recorded the attempt and outcome in the Application log (events 310 and 311), and `Get-WinEvent` verified both under run ID `9e7171d8-1095-407f-bbcd-079feca17264`. The test restored the proxy and left the synthetic app stopped. This exercised the manual IT procedure only. A managed-device recovery drill and audit reconciliation remain prerequisites.
+
+The follow-up simulation checked the two Windows token paths on the same host. The unelevated PowerShell token failed the administrator preflight before any process action. After the elevated stop in the earlier exercise, the display-only app reopened in the ordinary interactive session and the proxy health endpoint returned HTTP 200. This checks the runbook's token guard only. The prototype window can still be closed by its user. After relaunch and synthetic employee sign-in, the app showed the existing Demo Office enrollment as approved and reported a fresh authenticated check-in at 15:09:42 UTC on 2026-12-13 (operator screenshot). The company-managed drill remains pending before any restriction work.
+
 ## Decisions still required before BOU-051
 
 These choices affect the recovery and availability contract and must be settled with a pilot organization's IT owner before enforcement code is considered ready:
 
-1. **Supported baseline:** Proposed production baseline is a currently serviced Windows 11 edition on company-managed/enrolled devices. Maintain a tested build matrix instead of promising support for every Windows release. Do not include Windows 10 Home/Pro 22H2 in a production support promise by default: [Microsoft ended support on October 14, 2025](https://learn.microsoft.com/en-us/lifecycle/announcements/windows-10-end-of-support). A customer using an eligible LTSC release or Extended Security Updates would need separate lifecycle and compatibility review. The current development machine reports Windows 10 Pro 22H2 (build 19045), so it can support prototype testing but does not establish the production baseline. Confirm exact supported editions/builds, enrollment method, endpoint management, and local administrator rights with pilot IT.
+1. **Supported baseline:** Proposed production baseline is a currently serviced Windows 11 edition on company-managed/enrolled devices. Maintain a tested build matrix. Windows 10 Home/Pro 22H2 reached end of support on October 14, 2025. A customer using an eligible LTSC release or Extended Security Updates would need separate lifecycle and compatibility review. Confirm exact supported editions/builds, enrollment method, endpoint management, and local administrator rights with pilot IT. [Microsoft Windows 10 lifecycle announcement](https://learn.microsoft.com/en-us/lifecycle/announcements/windows-10-end-of-support)
 2. **Recovery implementation details:** Before a pilot, define the organization's local admin/endpoint-management recovery mechanism, operator authentication, and evidence recorded. The current prototype has no service or configured auto-start. On the developer's test system, Task Manager was covered by the overlay; the user exited via Alt+Tab. Validate a direct, documented recovery method before any wider test.
 
 The MVP overlay level and local IT recovery authority are agreed product directions. The offline choice remains provisional for pilot IT review, and the Windows 11 managed-device baseline is a proposal only. Until remaining baseline and recovery details are confirmed and validated, BOU-050 remains In progress and BOU-051 must not implement remote restriction or release commands.

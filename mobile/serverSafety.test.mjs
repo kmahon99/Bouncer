@@ -56,6 +56,9 @@ test('local incident service records only accepted employee safe reports and exp
   const adminPage = await (await fetch(`${serverUrl}/admin`)).text();
   assert.match(adminPage, /Administrator access/);
   assert.match(adminPage, /Refresh employee roster/);
+  assert.match(adminPage, /Refresh workstations/);
+  assert.match(adminPage, /id="workstation-refresh-time"/);
+  assert.match(adminPage, /id="workstation-check-in-freshness-note"/);
   assert.match(adminPage, /Local synthetic test controls/);
   assert.match(adminPage, /Declare a local demo incident/);
   assert.match(adminPage, /Local demo employee manifest/);

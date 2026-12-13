@@ -8,7 +8,13 @@
         MinHeight="620"
         WindowStartupLocation="CenterScreen">
 
-    <ScrollViewer>
+    <Grid RowDefinitions="Auto,*">
+        <Border Grid.Row="0" Margin="28,20,28,0" Padding="14" CornerRadius="6" Background="#FFF4E5" IsVisible="False" x:Name="IncidentPanel">
+            <ScrollViewer MaxHeight="220">
+                <TextBlock x:Name="IncidentText" TextWrapping="Wrap" Foreground="#172b40" />
+            </ScrollViewer>
+        </Border>
+    <ScrollViewer Grid.Row="1">
         <StackPanel Margin="28" Spacing="14">
             <TextBlock Text="Bouncer workstation enrollment" FontSize="26" FontWeight="Bold" />
             <TextBlock Text="Sign in with your Bouncer employee account to request enrollment of this company workstation." TextWrapping="Wrap" />
@@ -34,10 +40,11 @@
 
             <Border Padding="14" CornerRadius="6" Background="#FFF4E5">
                 <TextBlock TextWrapping="Wrap"
-                           Text="This app can submit a workstation for site-admin review and check in after approval. It does not connect to incident commands or apply a company-device restriction. Use the approved fire procedures for emergencies." />
+                           Text="This prototype displays incident instructions during authenticated workstation check-ins. Follow your workplace’s approved emergency procedures." />
             </Border>
 
             <TextBlock Text="Configuration may be prefilled from BOUNCER_SUPABASE_URL and BOUNCER_SUPABASE_PUBLISHABLE_KEY. Never enter a service-role key here. The public project key is not an employee password." TextWrapping="Wrap" FontSize="12" />
         </StackPanel>
     </ScrollViewer>
+    </Grid>
 </Window>

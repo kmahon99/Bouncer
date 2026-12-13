@@ -1,8 +1,11 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
+using System.Net;
 using System.Net.Http;
 using System.Net.Http.Headers;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Threading;
@@ -22,10 +25,7 @@ public sealed class SupabaseWorkstationEnrollmentClient(HttpClient httpClient, I
         CancellationToken cancellationToken,
         bool rotateCredential = false)
     {
-        if (!Uri.TryCreate(supabaseUrl.Trim().TrimEnd('/'), UriKind.Absolute, out var baseUri) ||
-            (baseUri.Scheme != Uri.UriSchemeHttps &&
-             !(baseUri.Scheme == Uri.UriSchemeHttp && IsLoopback(baseUri))))
-            throw new ArgumentException("Use an HTTPS Supabase URL. HTTP is allowed only for a local development server.", nameof(supabaseUrl));
+        var baseUri = GetBaseUri(supabaseUrl);
 
         if (string.IsNullOrWhiteSpace(publishableKey) || string.IsNullOrWhiteSpace(email) || string.IsNullOrEmpty(password))
             throw new ArgumentException("Enter the Supabase project key, employee email, and password.");
@@ -120,21 +120,89 @@ public sealed class SupabaseWorkstationEnrollmentClient(HttpClient httpClient, I
                     credentialStore.Save(installationId.ToString(), credential);
                 }
 
-                using var checkInRequest = new HttpRequestMessage(HttpMethod.Post,
-                    new Uri(baseUri, "functions/v1/workstation-check-in"));
-                checkInRequest.Headers.Add("x-workstation-credential", credential);
-                using var checkInResponse = await httpClient.SendAsync(checkInRequest, cancellationToken);
-                if (!checkInResponse.IsSuccessStatusCode)
+                var checkIn = await CheckInAsync(baseUri, installationId.ToString(), credential, cancellationToken);
+                if (checkIn.CheckedInAt is null)
                     throw new EnrollmentRequestException("The workstation credential was saved, but authenticated check-in failed. Retry when the local Bouncer service is available.");
 
-                var checkIn = await ParseCheckInResponseAsync(checkInResponse, installationId.ToString(), cancellationToken);
-                return result with { DeviceConnectionState = "connected", CheckedInAt = checkIn.CheckedInAt };
+                return result with { DeviceConnectionState = "connected", CheckedInAt = checkIn.CheckedInAt, ActiveIncidents = checkIn.ActiveIncidents };
             }
             catch (JsonException)
             {
                 throw new EnrollmentRequestException("The server returned an unreadable workstation request response.");
             }
         }
+    }
+
+    public async Task MonitorCheckInsAsync(
+        string supabaseUrl,
+        string installationId,
+        TimeSpan interval,
+        Action<WorkstationCheckInUpdate> report,
+        CancellationToken cancellationToken)
+    {
+        var baseUri = GetBaseUri(supabaseUrl);
+        using var timer = new PeriodicTimer(interval);
+        try
+        {
+            while (await timer.WaitForNextTickAsync(cancellationToken))
+            {
+                var update = await RefreshCheckInAsync(baseUri, installationId, cancellationToken);
+                cancellationToken.ThrowIfCancellationRequested();
+                report(update);
+                if (!update.WillRetry) return;
+            }
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            // Window close and manual credential operations stop the loop.
+        }
+    }
+
+    private async Task<WorkstationCheckInUpdate> RefreshCheckInAsync(
+        Uri baseUri, string installationId, CancellationToken cancellationToken)
+    {
+        string? credential;
+        try
+        {
+            credential = credentialStore?.TryLoad(installationId);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or CryptographicException)
+        {
+            return new WorkstationCheckInUpdate(null, false);
+        }
+        if (!IsValidCredential(credential)) return new WorkstationCheckInUpdate(null, false);
+
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(TimeSpan.FromSeconds(10));
+        try
+        {
+            var checkIn = await CheckInAsync(baseUri, installationId, credential!, timeout.Token);
+            return new WorkstationCheckInUpdate(checkIn.CheckedInAt, !checkIn.CredentialRejected, checkIn.ActiveIncidents);
+        }
+        catch (Exception exception) when (exception is HttpRequestException or OperationCanceledException or EnrollmentRequestException)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return new WorkstationCheckInUpdate(null, true);
+        }
+    }
+
+    private async Task<WorkstationCheckIn> CheckInAsync(
+        Uri baseUri, string installationId, string credential, CancellationToken cancellationToken)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Post, new Uri(baseUri, "functions/v1/workstation-check-in"));
+        request.Headers.Add("x-workstation-credential", credential);
+        using var response = await httpClient.SendAsync(request, cancellationToken);
+        if (!response.IsSuccessStatusCode)
+            return new WorkstationCheckIn(null, response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden);
+        return await ParseCheckInResponseAsync(response, installationId, cancellationToken);
+    }
+
+    private static Uri GetBaseUri(string supabaseUrl)
+    {
+        if (!Uri.TryCreate(supabaseUrl.Trim().TrimEnd('/'), UriKind.Absolute, out var baseUri) ||
+            (baseUri.Scheme != Uri.UriSchemeHttps && !(baseUri.Scheme == Uri.UriSchemeHttp && IsLoopback(baseUri))))
+            throw new ArgumentException("Use an HTTPS Supabase URL. HTTP is allowed only for a local development server.", nameof(supabaseUrl));
+        return baseUri;
     }
 
     private static async Task<IssuedCredential> ParseCredentialResponseAsync(
@@ -181,7 +249,10 @@ public sealed class SupabaseWorkstationEnrollmentClient(HttpClient httpClient, I
             if (!string.Equals(installationId, expectedInstallationId, StringComparison.OrdinalIgnoreCase) ||
                 state != "active" || string.IsNullOrWhiteSpace(checkedInAt))
                 throw new EnrollmentRequestException("The check-in response did not match this workstation.");
-            return new WorkstationCheckIn(checkedInAt);
+            var incidents = root.TryGetProperty("activeIncidents", out var active)
+                ? active.EnumerateArray().Select(ParseIncident).ToArray()
+                : null;
+            return new WorkstationCheckIn(checkedInAt, ActiveIncidents: incidents);
         }
         catch (JsonException)
         {
@@ -195,6 +266,20 @@ public sealed class SupabaseWorkstationEnrollmentClient(HttpClient httpClient, I
         {
             throw new EnrollmentRequestException("The check-in service returned an incomplete response.");
         }
+    }
+
+    private static WorkstationIncident ParseIncident(JsonElement item)
+    {
+        var id = item.GetProperty("incidentId").GetString();
+        var workplaceId = item.GetProperty("workplaceId").GetString();
+        var workplaceName = item.GetProperty("workplaceName").GetString();
+        var title = item.GetProperty("title").GetString();
+        var instructions = item.GetProperty("instructions").GetString();
+        if (!Guid.TryParse(id, out _) || !Guid.TryParse(workplaceId, out _) ||
+            string.IsNullOrWhiteSpace(workplaceName) || string.IsNullOrWhiteSpace(title) || string.IsNullOrWhiteSpace(instructions))
+            throw new EnrollmentRequestException("The check-in response contained incomplete incident instructions.");
+
+        return new WorkstationIncident(id!, workplaceId!, workplaceName, title, instructions);
     }
 
     private static bool IsValidCredential(string? credential) =>
@@ -247,5 +332,6 @@ public sealed class SupabaseWorkstationEnrollmentClient(HttpClient httpClient, I
         uri.IsLoopback || string.Equals(uri.Host, "localhost", StringComparison.OrdinalIgnoreCase);
 
     private sealed record IssuedCredential(string State, string? Credential);
-    private sealed record WorkstationCheckIn(string CheckedInAt);
+    private sealed record WorkstationCheckIn(
+        string? CheckedInAt, bool CredentialRejected = false, IReadOnlyList<WorkstationIncident>? ActiveIncidents = null);
 }

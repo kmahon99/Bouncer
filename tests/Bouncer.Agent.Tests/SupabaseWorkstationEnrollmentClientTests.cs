@@ -9,6 +9,82 @@ namespace Bouncer.Agent.Tests;
 public class SupabaseWorkstationEnrollmentClientTests
 {
     [TestMethod]
+    public void IncidentDisplay_PreservesLastVerifiedInstructionsDuringFailureAndIgnoresOlderState()
+    {
+        var display = new WorkstationIncidentDisplay();
+        var drill = new WorkstationIncident("1", "2", "Demo Office", "Fire drill", "Use the east exit.");
+        display.Observe(new WorkstationCheckInUpdate("2026-12-13T10:01:00Z", true, [drill]));
+        Assert.IsTrue(display.Verified);
+        Assert.AreEqual(drill, display.Incidents[0]);
+        display.Observe(new WorkstationCheckInUpdate(null, true));
+        Assert.IsFalse(display.Verified);
+        Assert.AreEqual(drill, display.Incidents[0]);
+        display.Observe(new WorkstationCheckInUpdate("2026-12-13T10:02:00Z", true, []));
+        Assert.IsTrue(display.Verified);
+        Assert.AreEqual(0, display.Incidents.Count);
+        display.Observe(new WorkstationCheckInUpdate("2026-12-13T10:01:00Z", true, [drill]));
+        Assert.AreEqual(0, display.Incidents.Count);
+    }
+
+    [TestMethod]
+    public async Task PeriodicCheckIn_RetriesAConnectionFailureWithoutEmployeeSignIn()
+    {
+        const string installationId = "9b78d11a-18ce-4a8c-9d55-6ae5f18f03e2";
+        const string credential = "bwc1_0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        const string confirmedAt = "2026-12-13T10:00:00Z";
+        const string endedAt = "2026-12-13T10:01:00Z";
+        var drill = new WorkstationIncident("68af62b1-c22c-4c0d-a91e-932c81c975a1", "085eb159-ffa0-4fc7-8cb2-50a19ab39645",
+            "Demo Office", "Fire drill", "Use the east exit.");
+        var store = new FakeCredentialStore();
+        store.Save(installationId, credential);
+        var handler = new RecordingHandler(
+            _ => throw new HttpRequestException("Temporary network interruption"),
+            _ => Json(HttpStatusCode.OK, System.Text.Json.JsonSerializer.Serialize(new {
+                installationId, state = "active", checkedInAt = confirmedAt,
+                activeIncidents = new[] { new { incidentId = drill.IncidentId, workplaceId = drill.WorkplaceId,
+                    workplaceName = drill.WorkplaceName, title = drill.Title, instructions = drill.Instructions } }
+            })),
+            _ => Json(HttpStatusCode.OK, $"{{\"installationId\":\"{installationId}\",\"state\":\"active\",\"checkedInAt\":\"{endedAt}\",\"activeIncidents\":[]}}"),
+            _ => Json(HttpStatusCode.Unauthorized, "{}"));
+        using var http = new HttpClient(handler);
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var client = new SupabaseWorkstationEnrollmentClient(http, store);
+        var updates = new List<WorkstationCheckInUpdate>();
+
+        await client.MonitorCheckInsAsync("http://127.0.0.1:54521", installationId,
+            TimeSpan.FromMilliseconds(10), updates.Add, stop.Token);
+
+        Assert.AreEqual(4, updates.Count);
+        Assert.AreEqual(new WorkstationCheckInUpdate(null, true), updates[0]);
+        Assert.AreEqual(confirmedAt, updates[1].CheckedInAt);
+        Assert.AreEqual(drill, updates[1].ActiveIncidents![0]);
+        Assert.AreEqual(endedAt, updates[2].CheckedInAt);
+        Assert.AreEqual(0, updates[2].ActiveIncidents!.Count);
+        Assert.AreEqual(new WorkstationCheckInUpdate(null, false), updates[3]);
+        Assert.AreEqual(4, handler.Requests.Count);
+        Assert.IsTrue(handler.Requests.All(request =>
+            request.PathAndQuery == "/functions/v1/workstation-check-in" &&
+            request.WorkstationCredential == credential && request.Authorization == "" && request.Body == ""));
+    }
+
+    [TestMethod]
+    public async Task PeriodicCheckIn_CancellationStopsFurtherRequests()
+    {
+        const string installationId = "9b78d11a-18ce-4a8c-9d55-6ae5f18f03e2";
+        var store = new FakeCredentialStore();
+        store.Save(installationId, "bwc1_" + new string('a', 64));
+        var handler = new RecordingHandler(_ => Json(HttpStatusCode.ServiceUnavailable, "{}"));
+        using var http = new HttpClient(handler);
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var client = new SupabaseWorkstationEnrollmentClient(http, store);
+
+        await client.MonitorCheckInsAsync("http://127.0.0.1:54521", installationId,
+            TimeSpan.FromMilliseconds(10), _ => stop.Cancel(), stop.Token);
+
+        Assert.AreEqual(1, handler.Requests.Count);
+    }
+
+    [TestMethod]
     public async Task RequestAsync_AuthenticatesThenSubmitsCurrentMachineName()
     {
         var handler = new RecordingHandler(

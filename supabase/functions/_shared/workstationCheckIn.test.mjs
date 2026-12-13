@@ -19,11 +19,15 @@ test('workstation check-in rejects missing or malformed credentials without cont
   assert.equal(calls, 0);
 });
 
-test('workstation check-in hashes the credential and returns only the minimal accepted identity', async () => {
+test('workstation check-in hashes the credential and forwards only the approved incident fields', async () => {
   const requests = [];
   const fetchImpl = async (url, options) => {
     requests.push({ url, options });
-    return Response.json({ installation_id: '9b78d11a-18ce-4a8c-9d55-6ae5f18f03e2', state: 'active', checked_in_at: '2026-12-08T12:00:00Z' });
+    return Response.json({
+      installation_id: '9b78d11a-18ce-4a8c-9d55-6ae5f18f03e2', state: 'active', checked_in_at: '2026-12-08T12:00:00Z',
+      active_incidents: [{ incident_id: 'incident', workplace_id: 'site', workplace_name: 'Demo Office',
+        title: 'Fire drill', instructions: 'Use the east exit.', internal_field: 'do not forward' }],
+    });
   };
   const env = { SUPABASE_URL: 'http://localhost:54521/', SUPABASE_SERVICE_ROLE_KEY: 'server-only' };
   const request = new Request('http://local/check-in', {
@@ -36,13 +40,29 @@ test('workstation check-in hashes the credential and returns only the minimal ac
     .map((value) => value.toString(16).padStart(2, '0')).join('');
 
   assert.equal(response.status, 200);
-  assert.deepEqual(body, { installationId: '9b78d11a-18ce-4a8c-9d55-6ae5f18f03e2', state: 'active', checkedInAt: '2026-12-08T12:00:00Z' });
+  assert.equal(response.headers.get('cache-control'), 'no-store');
+  assert.deepEqual(body, {
+    installationId: '9b78d11a-18ce-4a8c-9d55-6ae5f18f03e2', state: 'active', checkedInAt: '2026-12-08T12:00:00Z',
+    activeIncidents: [{ incidentId: 'incident', workplaceId: 'site', workplaceName: 'Demo Office',
+      title: 'Fire drill', instructions: 'Use the east exit.' }],
+  });
   assert.equal(requests.length, 1);
-  assert.match(requests[0].url, /\/rest\/v1\/rpc\/check_workstation_credential$/);
+  assert.match(requests[0].url, /\/rest\/v1\/rpc\/check_workstation_incidents$/);
   assert.equal(requests[0].options.headers.authorization, 'Bearer server-only');
   assert.equal(JSON.parse(requests[0].options.body).p_credential_hash, expectedHash);
   assert.equal(requests[0].options.body.includes(credential), false);
   assert.equal(JSON.stringify(body).includes(credential), false);
+});
+
+test('an incomplete incident lookup does not appear as a confirmed empty snapshot', async () => {
+  const env = { SUPABASE_URL: 'http://localhost:54521', SUPABASE_SERVICE_ROLE_KEY: 'server-only' };
+  const response = await handleWorkstationCheckIn(new Request('http://local/check-in', {
+    method: 'POST', headers: { 'x-workstation-credential': credential },
+  }), { env, fetchImpl: async () => Response.json({
+    installation_id: 'installation', state: 'active', checked_in_at: '2026-12-13T10:00:00Z',
+    active_incidents: [{ incident_id: 'incident' }],
+  }) });
+  assert.equal(response.status, 503);
 });
 
 test('workstation check-in returns a generic unauthorized response for unknown credentials', async () => {

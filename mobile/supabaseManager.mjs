@@ -1,10 +1,17 @@
 const REFRESH_EARLY_MS = 60_000;
+export const WORKSTATION_CHECK_IN_STALE_MINUTES = 3;
 const INCIDENT_AUDIT_EVENTS = [
   'incident_declared', 'employee_acknowledged', 'manager_accountability_recorded',
   'incident_resolved', 'incident_aborted',
   'notification_queued', 'notification_provider_accepted', 'notification_provider_failed',
   'notification_provider_unknown', 'notification_stopped',
 ];
+
+export function getWorkstationCheckInFreshness(checkedInAt, asOf) {
+  const age = asOf - Date.parse(checkedInAt ?? '');
+  if (!Number.isFinite(age) || age < 0) return 'unknown';
+  return age >= WORKSTATION_CHECK_IN_STALE_MINUTES * 60_000 ? 'stale' : 'recent';
+}
 
 export function createSupabaseManagerClient({ url, publicKey, fetchImpl = fetch, now = Date.now }) {
   const baseUrl = String(url ?? '').replace(/\/+$/, '');
@@ -336,7 +343,7 @@ export function createSupabaseManagerClient({ url, publicKey, fetchImpl = fetch,
       const installationIds = new Set(siteEnrollments.map((row) => row.installation_id));
       const employeeIds = new Set(siteEnrollments.map((row) => row.employee_id));
       const deviceQuery = new URLSearchParams({
-        select: 'id,customer_id,employee_id,device_kind,platform,device_name,active,last_seen_at',
+        select: 'id,customer_id,employee_id,device_kind,platform,device_name,active',
         customer_id: `eq.${site.customerId}`,
         id: `in.(${[...installationIds].join(',')})`,
       });
@@ -345,9 +352,13 @@ export function createSupabaseManagerClient({ url, publicKey, fetchImpl = fetch,
         customer_id: `eq.${site.customerId}`,
         id: `in.(${[...employeeIds].join(',')})`,
       });
-      const [devices, employees] = await Promise.all([
+      const checkInQuery = new URLSearchParams({ installation_id: `in.(${[...installationIds].join(',')})` });
+      const [devices, employees, checkIns] = await Promise.all([
         request(`/rest/v1/device_installations?${deviceQuery}`, { authenticated: true }),
         request(`/rest/v1/employees?${employeeQuery}`, { authenticated: true }),
+        request(`/rest/v1/rpc/get_site_workstation_check_ins?${checkInQuery}`, {
+          method: 'POST', authenticated: true, body: { p_workplace_id: site.id },
+        }).catch(() => null),
       ]);
       const devicesById = new Map((Array.isArray(devices) ? devices : [])
         .filter((device) => device.customer_id === site.customerId &&
@@ -356,6 +367,9 @@ export function createSupabaseManagerClient({ url, publicKey, fetchImpl = fetch,
       const employeesById = new Map((Array.isArray(employees) ? employees : [])
         .filter((employee) => employee.customer_id === site.customerId && employeeIds.has(employee.id))
         .map((employee) => [employee.id, employee]));
+      const checkInsById = new Map((Array.isArray(checkIns) ? checkIns : [])
+        .filter((row) => installationIds.has(row.installation_id))
+        .map((row) => [row.installation_id, row.last_checked_in_at]));
 
       return siteEnrollments.map((row) => {
         const device = devicesById.get(row.installation_id);
@@ -372,7 +386,8 @@ export function createSupabaseManagerClient({ url, publicKey, fetchImpl = fetch,
           requestedAt: row.requested_at ?? null,
           reviewedAt: row.reviewed_at ?? null,
           reviewReason: row.review_reason ?? null,
-          lastSeenAt: device?.last_seen_at ?? null,
+          checkedInAt: checkInsById.get(row.installation_id) ?? null,
+          checkInAvailable: Array.isArray(checkIns),
         };
       });
     },

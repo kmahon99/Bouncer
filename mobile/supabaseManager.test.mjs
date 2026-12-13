@@ -1,8 +1,19 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createSupabaseManagerClient } from './supabaseManager.mjs';
+import { createSupabaseManagerClient, getWorkstationCheckInFreshness } from './supabaseManager.mjs';
 
 const publicConfig = { url: 'http://127.0.0.1:54321', publicKey: 'sb_publishable_test-key' };
+
+test('marks workstation check-in evidence stale at three minutes and leaves missing or future evidence unknown', () => {
+  const asOf = Date.parse('2026-12-13T14:10:00Z');
+  assert.equal(getWorkstationCheckInFreshness('2026-12-13T14:10:00Z', asOf), 'recent');
+  assert.equal(getWorkstationCheckInFreshness('2026-12-13T14:07:00.001Z', asOf), 'recent');
+  assert.equal(getWorkstationCheckInFreshness('2026-12-13T14:07:00Z', asOf), 'stale');
+  assert.equal(getWorkstationCheckInFreshness('2026-12-13T14:00:00Z', asOf), 'stale');
+  assert.equal(getWorkstationCheckInFreshness(null, asOf), 'unknown');
+  assert.equal(getWorkstationCheckInFreshness('unavailable', asOf), 'unknown');
+  assert.equal(getWorkstationCheckInFreshness('2026-12-13T14:10:01Z', asOf), 'unknown');
+});
 
 function response(status, body) {
   return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
@@ -354,6 +365,9 @@ test('loads site-scoped workstation review requests and joins only matching site
         { installation_id: 'install-other-site', customer_id: 'customer-1', employee_id: 'employee-2', workplace_id: 'site-2', status: 'pending', requested_at: '2026-12-01T10:00:00Z' },
         { installation_id: 'install-other-tenant', customer_id: 'customer-2', employee_id: 'employee-3', workplace_id: 'site-1', status: 'pending', requested_at: '2026-12-01T10:00:00Z' },
       ]);
+      if (target.includes('/rpc/get_site_workstation_check_ins')) return response(200, [
+        { installation_id: 'install-1', last_checked_in_at: null },
+      ]);
       if (target.includes('/rest/v1/device_installations')) return response(200, [
         { id: 'install-1', customer_id: 'customer-1', employee_id: 'employee-1', device_kind: 'workstation', platform: 'windows', device_name: 'ENG-LAPTOP-01', active: true, last_seen_at: '2026-12-01T10:01:00Z' },
         { id: 'install-other-tenant', customer_id: 'customer-2', employee_id: 'employee-3', device_kind: 'workstation', platform: 'windows', device_name: 'WRONG-TENANT', active: true },
@@ -373,7 +387,7 @@ test('loads site-scoped workstation review requests and joins only matching site
     installationId: 'install-1', employeeId: 'employee-1', employeeName: 'A. Employee',
     employeeEmail: 'a@example.test', employeeActive: true, deviceName: 'ENG-LAPTOP-01', status: 'pending', active: true,
     requestedAt: '2026-12-01T10:00:00Z', reviewedAt: null, reviewReason: null,
-    lastSeenAt: '2026-12-01T10:01:00Z',
+    checkedInAt: null, checkInAvailable: true,
   }]);
   const enrollmentRequest = requests.find(({ target }) => target.includes('workstation_site_enrollments'));
   assert.match(enrollmentRequest.target, /workplace_id=eq\.site-1/);
