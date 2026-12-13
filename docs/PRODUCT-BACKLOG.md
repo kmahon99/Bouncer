@@ -192,7 +192,7 @@ Long-term, Bouncer combines company access and on-site accountability with incid
 - Next: complete the notify → fetch instructions → acknowledge flow by wiring a safe lifecycle trigger, deploying the Edge Function with server secrets, then validating Expo delivery and receipt behavior. Keep the synthetic local incident server separate.
 
 ### BOU-014 — Warn admins about app installation and device health
-- Status: Proposed
+- Status: In progress
 - Priority: P1
 - Dependencies: BOU-012, BOU-013, BOU-021
 - Outcome: An admin can identify employee devices that are not operationally reachable and arrange reinstatement or another accountability method before an incident.
@@ -202,6 +202,7 @@ Long-term, Bouncer combines company access and on-site accountability with incid
   - Alerts are scoped to the correct employee/device/site, actionable, auditable, and clear after a fresh healthy check-in or admin disposition.
   - Select and validate an optional Android Enterprise/MDM inventory integration before claiming reliable uninstall detection. BYOD devices without managed inventory retain a best-effort stale/unreachable warning.
   - Monitoring notice and data use are reviewed; this health signal does not require continuous location.
+- Progress: The assigned workplace roster shows Android push registration state and last recorded registration activity, with a manual refresh. Active registration leaves reachability unknown. The view requests no push tokens or location. Trusted uninstall detection and health alerts remain open.
 
 ## Milestone M2 — Presence and site setup
 
@@ -331,7 +332,7 @@ Long-term, Bouncer combines company access and on-site accountability with incid
   - Progress (2026-11-30): Added an authenticated employee-only active incident retrieval RPC and an idempotent acknowledgement RPC. Incident declaration snapshots all active site employees into the roster with presence `manual_check` and safety `unconfirmed`; this is not a claim they are on-site. The retrieval RPC exposes only the signed-in employee's active incident instructions and assembly configuration. Acknowledgement requires an active registered employee phone, stores its installation ID and timestamp in one audit event, and does not require or transmit location. The app restores the linked employee session, checks for active Supabase incidents at launch/foreground, shows instructions, and waits for an explicit acknowledgement tap. It does not collect location or expose local Report safe controls for Supabase incidents because those APIs are not implemented yet. Multiple active incidents are shown for explicit employee selection. At that point, five SQL test files (70 pgTAP assertions) and 49 mobile tests passed. BOU-032 has since added the backend push sender foundation; the local screen also continues to find incidents through app launch/foreground polling. The local synthetic flow remains separate.
 
 ### BOU-034 — Show accountability roster and unreachable state
-- Status: Proposed
+- Status: In progress
 - Priority: P0
 - Dependencies: BOU-021, BOU-022, BOU-033
 - Acceptance criteria:
@@ -340,6 +341,8 @@ Long-term, Bouncer combines company access and on-site accountability with incid
   - Acknowledged employees with unavailable/revoked location permission are distinct from unacknowledged/unreachable employees, and their location state is explicit.
   - Acknowledgement without location is not displayed as assembly-point arrival or protocol completion; the roster indicates the next accountability action required by the procedure.
   - Filters and summary counts agree with the roster and do not hide exceptions.
+- Progress: The assigned-site admin page shows the Supabase incident roster with each employee's acknowledgement and accountability outcome, their timestamps, and a follow-up count. It also shows phone alert and end-notice outcomes using the latest attempt for each phone. Expo acceptance is displayed with phone receipt unknown. Presence evidence and location availability still need their own views.
+- The incident roster defaults to showing all employees and can filter for accountability follow-up, missing acknowledgement, or manager exceptions. Summary totals describe the full roster, while a separate count shows how many employees match the current filter.
 
 ### BOU-035 — Record manual accountability and exceptions
 - Status: In progress
@@ -351,6 +354,10 @@ Long-term, Bouncer combines company access and on-site accountability with incid
   - Manual status is visually distinct from device acknowledgement or location evidence.
   - Unauthorized edits and invalid status changes are rejected and tested.
 - Progress (2026-12-01): Added backend-only manager outcomes for “manager marked safe” and reasoned “manager exception”. Every change records actor, old/new state, and reason; repeat selections are idempotent. Employee Report safe has not yet been connected to this Supabase roster, and no manager UI is exposed.
+- The assigned-site admin page now supports recording or updating a manual outcome with a required reason on active Supabase incidents through the existing audited RPC. Historical rosters display their saved outcomes. The control affects accountability only and does not resolve an incident or submit location evidence.
+- The synthetic browser retest on 2026-12-13 recorded a manager exception and then updated the same employee to manager marked safe. Both audit events retained their old and new states, actor, reason, and timestamp. The roster showed the latest manager outcome while the employee acknowledgement count stayed at one of four. The drill was then resolved through the authenticated backend.
+- The signed-in admin view now shows the selected incident's declaration, employee acknowledgements, manager outcome changes, and terminal transitions. It reads site-scoped audit rows and selects only the fields needed for this view. The browser shows the signed-in manager's email for their own events, employee names for employee acknowledgements where available, and recorded account IDs for other managers.
+- The incident timeline includes initial phone alerts and end notices. Queue timestamps come from recorded audit events or the original delivery row when an older queue entry has no separate event. The timeline distinguishes provider acceptance, rejection, stopped sends, and unknown outcomes from employee acknowledgement. Reading the timeline does not send notifications or rewrite history.
 
 ## Milestone M4 — Incident-scoped location and resolution
 
@@ -478,6 +485,10 @@ BOU-032 and BOU-043 now have a server-side worker that drains initial alerts and
 Database verification on 2026-12-11 applied all 21 migrations in a disposable embedded PostgreSQL database with synthetic Supabase roles and an Auth identity stub. The push dispatch and incident lifecycle SQL files passed 61 assertions using equivalent SQL assertions. Coverage includes acknowledgement without recording location, manual accountability, hazard-clear resolution, automatic end-notice claims, and the employee's next active-incident lookup when the notice was missed. Local Supabase gateway, Expo delivery, and Android device behavior still need the physical exercise.
 
 The local Supabase CLI subsequently applied all 21 migrations and loaded the synthetic seed data. `supabase test db --network-id bouncer-local-test` passed all 174 pgTAP assertions across 11 files. The local API gateway responded successfully. Live Expo delivery and Android reconciliation remain to be tested.
+
+The connected Galaxy S20 FE received both the authenticated initial alert and end notice in a synthetic online drill on 2026-12-13. Supabase recorded the employee acknowledgement, rejected resolution before roster accountability and without explicit hazard clearance, and resolved after both requirements were met. The user confirmed the incident cleared on the phone. The admin page now shows recent Supabase incident statuses for the selected assigned site in a read-only view. The local demo retains its own manifest.
+
+On the second drill, the employee acknowledged before disconnecting USB and enabling airplane mode. The manager resolved the synthetic incident while USB was disconnected. After reconnecting USB with airplane mode on and Wi-Fi off, the Galaxy reached Supabase, reopened via Metro, and showed the employee still linked with no active drill before any end notice was opened. This verifies recovery on fresh app launch over USB. Foreground-only reconciliation without a restart was not exercised in this run.
 
 ## Project status snapshot (2026-12-01)
 

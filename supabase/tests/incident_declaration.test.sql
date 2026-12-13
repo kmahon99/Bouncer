@@ -133,7 +133,8 @@ select public.acknowledge_my_incident((select id from pg_temp.test_incident_ids)
   'c9000000-0000-4000-8000-000000000001');
 reset role;
 select is((select count(*)::integer from public.incident_events e
-  where e.event_type = 'employee_acknowledged'),
+  where e.incident_id = (select id from pg_temp.test_incident_ids)
+    and e.event_type = 'employee_acknowledged'),
   1, 'repeated acknowledgement does not create duplicate history events');
 set local role authenticated;
 select throws_ok($$select public.acknowledge_my_incident((select id from pg_temp.test_incident_ids),

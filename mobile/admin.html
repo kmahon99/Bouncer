@@ -47,6 +47,9 @@
       .policy-grid label, .policy label { display: grid; gap: 5px; }
       .policy textarea, .policy input, .policy select { border: 1px solid #cbd6e1; border-radius: 8px; font: inherit; padding: 9px 12px; width: 100%; }
       .policy textarea { min-height: 110px; resize: vertical; }
+      #accountability-dialog { width: min(460px, calc(100% - 32px)); max-height: calc(100% - 32px); color: inherit; }
+      #accountability-dialog::backdrop { background: rgb(21 52 79 / .45); }
+      #accountability-dialog select { margin: 0 0 12px; min-width: 0; max-width: 100%; }
       @media (max-width: 760px) { .policy-grid { grid-template-columns: 1fr; } }
       .declare h2 { font-size: 17px; margin: 0 0 12px; }
       .declare-fields { display: grid; gap: 10px; grid-template-columns: 1fr 2fr 1fr 1fr 1fr auto; }
@@ -102,7 +105,61 @@
             <label for="admin-site-select" class="roster-note">Assigned workplace</label>
             <select id="admin-site-select" disabled><option value="">No assigned workplaces</option></select>
             <p id="roster-status" class="roster-note" role="status">Select an assigned workplace to load its employee roster.</p>
+            <button id="refresh-workplace-roster" type="button" disabled>Refresh employee roster</button>
             <ul id="roster-list" class="roster-list"></ul>
+          </section>
+          <section class="roster" aria-labelledby="site-incidents-heading">
+            <h3 id="site-incidents-heading">Supabase incidents</h3>
+            <p id="site-incidents-status" role="status">Select an assigned workplace to view its recent incidents.</p>
+            <button id="refresh-site-incidents" type="button" disabled>Refresh incident status</button>
+            <ul id="site-incidents-list" class="roster-list"></ul>
+            <label for="site-incident-select">Incident roster</label>
+            <select id="site-incident-select" disabled></select>
+            <p class="roster-note" id="site-incident-refresh-note" hidden>Active rosters refresh automatically every 10 seconds.</p>
+            <p id="site-incident-roster-status" role="status">Choose an incident to view its roster.</p>
+            <div class="roster-note" id="site-incident-roster-filters" hidden>
+              <label for="site-incident-roster-filter">Show employees</label>
+              <select id="site-incident-roster-filter">
+                <option value="all">All employees</option>
+                <option value="follow_up">Accountability follow-up needed</option>
+                <option value="no_acknowledgement">No acknowledgement recorded</option>
+                <option value="manager_exceptions">Manager exceptions recorded</option>
+              </select>
+              <p id="site-incident-visible-count" role="status"></p>
+            </div>
+            <div class="table-wrap" id="site-incident-roster-table" hidden>
+              <table aria-label="Supabase incident roster">
+                <thead><tr><th scope="col">Employee</th><th scope="col">Phone delivery</th><th scope="col">Response</th><th scope="col">Accountability</th></tr></thead>
+                <tbody id="site-incident-roster-rows"></tbody>
+              </table>
+            </div>
+            <section id="incident-audit" aria-labelledby="incident-audit-heading" hidden>
+              <h3 id="incident-audit-heading">Incident audit history</h3>
+              <p id="incident-audit-status" class="roster-note" role="status"></p>
+              <ol id="incident-audit-events" class="roster-list"></ol>
+            </section>
+            <dialog id="accountability-dialog" class="policy" aria-labelledby="accountability-heading">
+              <form id="accountability-form">
+                <h3 id="accountability-heading">Record a manager outcome</h3>
+                <p id="accountability-employee"></p>
+                <label>Outcome
+                  <select name="outcome" required>
+                    <option value="">Choose an outcome</option>
+                    <option value="manager_marked_safe">Manager marked safe</option>
+                    <option value="manager_exception">Manager exception</option>
+                  </select>
+                </label>
+                <label>Reason
+                  <textarea name="reason" minlength="5" maxlength="500" required></textarea>
+                </label>
+                <p class="roster-note">Record the basis for the outcome. The incident audit stores your account, the reason, and the time.</p>
+                <p id="accountability-status" role="status"></p>
+                <div class="enrollment-actions">
+                  <button type="submit">Save outcome</button>
+                  <button id="accountability-cancel" type="button">Cancel</button>
+                </div>
+              </form>
+            </dialog>
           </section>
           <section class="enrollments" aria-labelledby="workstation-enrollment-heading">
             <h3 id="workstation-enrollment-heading">Windows workstation enrollment</h3>
@@ -134,26 +191,26 @@
       </section>
       <div class="notice"><strong>Local synthetic test controls:</strong> the incident tools below use a sample employee roster and in-memory server data. They are not connected to your signed-in account or Supabase and must not be used with real employee data.</div>
       <section class="declare">
-        <h2>Declare an incident</h2>
+        <h2>Declare a local demo incident</h2>
         <form id="declare-form" class="declare-fields">
           <input id="incident-title" aria-label="Incident title" placeholder="Incident title" required value="Fire drill" />
           <textarea id="incident-protocol" aria-label="Response instructions" placeholder="Response instructions" required>Leave by the nearest safe exit. Go to the north car park assembly point. Follow workplace instructions and do not re-enter until the incident manager says it is safe.</textarea>
           <input id="assembly-latitude" aria-label="Assembly point latitude" type="number" min="-90" max="90" step="any" placeholder="Assembly latitude" required />
           <input id="assembly-longitude" aria-label="Assembly point longitude" type="number" min="-180" max="180" step="any" placeholder="Assembly longitude" required />
           <input id="assembly-radius" aria-label="Assembly area radius in meters" placeholder="Radius (m)" type="number" min="1" step="1" value="10" required />
-          <button type="submit">Declare &amp; notify</button>
+          <button type="submit">Declare &amp; notify (demo)</button>
         </form>
         <button id="use-current-location" type="button">Use this browser's location as assembly point</button>
         <small>Set the center coordinates and radius before declaring. Use your workplace's configured assembly point; these values are included in incident notifications.</small>
       </section>
       <div class="toolbar">
-        <label>Incident <select id="incident"><option value="">No incidents yet</option></select></label>
-        <span id="status">Waiting for an incident.</span>
-        <button id="resolve" class="danger" type="button" disabled>Resolve incident</button>
+        <label>Demo incident <select id="incident"><option value="">No demo incidents yet</option></select></label>
+        <span id="status">Waiting for a demo incident.</span>
+        <button id="resolve" class="danger" type="button" disabled>Resolve demo incident</button>
       </div>
       <section class="summary" id="summary"></section>
       <section class="panel">
-        <h2 id="title">Employee manifest</h2>
+        <h2 id="title">Local demo employee manifest</h2>
         <div id="content" class="empty">Send a test incident from the Bouncer phone app to populate the manifest.</div>
       </section>
     </main>
@@ -265,8 +322,8 @@
             summary.replaceChildren();
             content.className = 'empty';
             content.textContent = 'Send a test incident from the Bouncer phone app to populate the manifest.';
-            title.textContent = 'Employee manifest';
-            status.textContent = 'Waiting for an incident.';
+            title.textContent = 'Local demo employee manifest';
+            status.textContent = 'Waiting for a demo incident.';
           declareButton.disabled = false;
           resolveButton.disabled = true;
             return;
@@ -280,10 +337,10 @@
           const manual = rows.filter((employee) => employee.presence === 'manual-check').length;
           const notificationFollowUp = rows.filter((employee) => employee.notificationFollowUpRequired).length;
           summary.innerHTML = `<div class="metric"><strong>${rows.length}</strong><span>Active employees</span></div><div class="metric"><strong>${acknowledged} / ${rows.length}</strong><span>Acknowledged</span></div><div class="metric"><strong>${safe} / ${rows.length}</strong><span>Outcomes recorded</span></div><div class="metric"><strong>${manual}</strong><span>Manual check</span></div><div class="metric"><strong>${notificationFollowUp}</strong><span>Need response</span></div>`;
-          title.textContent = `${data.incident.title} · ${data.incident.status}`;
+          title.textContent = `Local demo · ${data.incident.title} · ${data.incident.status}`;
           resolveButton.disabled = data.incident.status !== 'active';
           declareButton.disabled = data.incident.status === 'active';
-          resolveButton.textContent = data.incident.status === 'active' ? 'Resolve incident' : 'Resolved';
+          resolveButton.textContent = data.incident.status === 'active' ? 'Resolve demo incident' : 'Demo incident resolved';
           content.className = 'table-wrap';
           content.innerHTML = `<table><thead><tr><th>Employee</th><th>Response</th><th>Location</th><th>Accountability</th><th>Action</th></tr></thead><tbody>${rows.map((employee) => {
             const accountability = employee.managerSafety?.status === 'manager_marked_safe'

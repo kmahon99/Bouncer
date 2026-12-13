@@ -1,4 +1,10 @@
 const REFRESH_EARLY_MS = 60_000;
+const INCIDENT_AUDIT_EVENTS = [
+  'incident_declared', 'employee_acknowledged', 'manager_accountability_recorded',
+  'incident_resolved', 'incident_aborted',
+  'notification_queued', 'notification_provider_accepted', 'notification_provider_failed',
+  'notification_provider_unknown', 'notification_stopped',
+];
 
 export function createSupabaseManagerClient({ url, publicKey, fetchImpl = fetch, now = Date.now }) {
   const baseUrl = String(url ?? '').replace(/\/+$/, '');
@@ -8,6 +14,7 @@ export function createSupabaseManagerClient({ url, publicKey, fetchImpl = fetch,
 
   let session = null;
   let authorizedSites = null;
+  let managerIdentity = null;
 
   async function request(path, { method = 'GET', body, authenticated = false } = {}) {
     const headers = { apikey: publicKey, Accept: 'application/json' };
@@ -27,6 +34,7 @@ export function createSupabaseManagerClient({ url, publicKey, fetchImpl = fetch,
       if (response.status === 401) {
         session = null;
         authorizedSites = null;
+        managerIdentity = null;
       }
       const message = typeof payload?.msg === 'string' ? payload.msg
         : typeof payload?.message === 'string' ? payload.message
@@ -47,10 +55,37 @@ export function createSupabaseManagerClient({ url, publicKey, fetchImpl = fetch,
     session = normalizeSession(refreshed, now);
   }
 
+  async function loadIncidentRows(workplaceId, incidentId, table, columns, order, filters = {}) {
+    if (!session) throw new Error('Please sign in to continue.');
+    const site = authorizedSites?.find((item) => item.id === workplaceId);
+    if (!site) throw new Error('This workplace is not assigned to your administrator account.');
+    if (typeof incidentId !== 'string' || !incidentId) throw new Error('Choose an incident.');
+    const pageSize = 200;
+    const rows = [];
+    const query = new URLSearchParams({
+      ...filters,
+      select: `customer_id,workplace_id,incident_id,${columns}`,
+      customer_id: `eq.${site.customerId}`,
+      workplace_id: `eq.${site.id}`,
+      incident_id: `eq.${incidentId}`,
+      order,
+      limit: String(pageSize),
+    });
+    for (let offset = 0; ; offset += pageSize) {
+      query.set('offset', String(offset));
+      const page = await request(`/rest/v1/${table}?${query}`, { authenticated: true });
+      if (!Array.isArray(page)) throw new Error('The incident records could not be read.');
+      rows.push(...page.filter((row) =>
+        row.customer_id === site.customerId && row.workplace_id === site.id && row.incident_id === incidentId));
+      if (page.length < pageSize) return rows;
+    }
+  }
+
   return {
     async signIn({ email, password }) {
       session = null;
       authorizedSites = null;
+      managerIdentity = null;
       if (typeof email !== 'string' || !email.trim() || typeof password !== 'string' || !password) {
         throw new Error('Enter your work email and password.');
       }
@@ -104,7 +139,132 @@ export function createSupabaseManagerClient({ url, publicKey, fetchImpl = fetch,
         }));
 
       authorizedSites = visibleSites;
+      managerIdentity = { id: user.id, email: user.email };
       return { email: user.email ?? '', sites: visibleSites };
+    },
+
+    async loadSiteIncidents(workplaceId) {
+      if (!session) throw new Error('Please sign in to continue.');
+      const site = authorizedSites?.find((item) => item.id === workplaceId);
+      if (!site) throw new Error('This workplace is not assigned to your administrator account.');
+      const query = new URLSearchParams({
+        select: 'id,customer_id,workplace_id,status,declared_at,resolved_at,aborted_at,policy_snapshot->>incidentTypeName',
+        customer_id: `eq.${site.customerId}`,
+        workplace_id: `eq.${site.id}`,
+        order: 'declared_at.desc,id.desc',
+        limit: '10',
+      });
+      const incidents = await request(`/rest/v1/incidents?${query}`, { authenticated: true });
+      if (!Array.isArray(incidents)) throw new Error('The incident response could not be read.');
+      return incidents
+        .filter((row) => row.customer_id === site.customerId && row.workplace_id === site.id)
+        .map((row) => ({
+          id: row.id,
+          title: row.incidentTypeName || 'Incident',
+          status: row.status,
+          declaredAt: row.declared_at,
+          endedAt: row.resolved_at ?? row.aborted_at ?? null,
+        }));
+    },
+
+    async loadIncidentRoster(workplaceId, incidentId) {
+      const rows = await loadIncidentRows(workplaceId, incidentId, 'incident_roster',
+        'employee_id,response_status,acknowledged_at,safety_status,safety_checked_at,employees(full_name)', 'employee_id.asc');
+      const roster = rows.map((row) => ({
+        employeeId: row.employee_id,
+        name: row.employees?.full_name || 'Name unavailable',
+        responseStatus: row.response_status,
+        acknowledgedAt: row.acknowledged_at,
+        accountabilityStatus: row.safety_status,
+        accountabilityAt: row.safety_checked_at,
+      }));
+      return roster.sort((a, b) => a.name.localeCompare(b.name) || a.employeeId.localeCompare(b.employeeId));
+    },
+
+    async loadIncidentPhoneDeliveries(workplaceId, incidentId) {
+      const rows = await loadIncidentRows(workplaceId, incidentId, 'push_deliveries',
+        'employee_id,device_installation_id,notification_kind,attempt_number,state,attempted_at,created_at',
+        'id.asc', { notification_kind: 'in.(incident,resolution)' });
+      const latest = new Map();
+      for (const row of rows) {
+        const key = `${row.device_installation_id}:${row.notification_kind}`;
+        const previous = latest.get(key);
+        if (!previous || row.attempt_number > previous.attempt_number) latest.set(key, row);
+      }
+      const byEmployee = new Map();
+      for (const row of latest.values()) {
+        if (!byEmployee.has(row.employee_id)) byEmployee.set(row.employee_id, []);
+        byEmployee.get(row.employee_id).push({
+          kind: row.notification_kind,
+          state: row.state,
+          at: row.attempted_at ?? row.created_at ?? null,
+        });
+      }
+      return byEmployee;
+    },
+
+    async loadIncidentAuditHistory(workplaceId, incidentId) {
+      const identity = managerIdentity;
+      const [rows, deliveries] = await Promise.all([
+        loadIncidentRows(workplaceId, incidentId, 'incident_events',
+          'event_type,actor_user_id,occurred_at,employees(full_name),details->>old_state,details->>new_state,details->>reason,details->>delivery_id,details->>notification_kind',
+          'occurred_at.desc,id.desc', { event_type: `in.(${INCIDENT_AUDIT_EVENTS.join(',')})` }),
+        loadIncidentRows(workplaceId, incidentId, 'push_deliveries',
+          'id,notification_kind,attempt_number,created_at,employees(full_name)',
+          'id.asc', { notification_kind: 'in.(incident,resolution)' }),
+      ]);
+      const deliveryById = new Map(deliveries.map((row) => [row.id, row]));
+      const recordedQueues = new Set(rows.filter((row) => row.event_type === 'notification_queued').map((row) => row.delivery_id));
+      const recordedEvents = rows.filter((row) => INCIDENT_AUDIT_EVENTS.includes(row.event_type)).map((row) => {
+        const employeeName = row.employees?.full_name ?? null;
+        const actor = row.actor_user_id
+          ? (row.actor_user_id === identity?.id && identity.email) ||
+            (row.event_type === 'employee_acknowledged' && employeeName) || `Account ${row.actor_user_id}`
+          : null;
+        const event = {
+          type: row.event_type,
+          employeeName,
+          actor,
+          at: row.occurred_at,
+          previous: row.old_state ?? null,
+          outcome: row.new_state ?? null,
+          reason: row.reason ?? null,
+        };
+        if (row.event_type.startsWith('notification_')) {
+          const delivery = deliveryById.get(row.delivery_id);
+          event.notificationKind = delivery?.notification_kind ?? row.notification_kind ?? null;
+          event.attempt = delivery?.attempt_number ?? null;
+        }
+        return event;
+      });
+      const queuedFromOutbox = deliveries
+        .filter((row) => row.id && row.created_at && !recordedQueues.has(row.id))
+        .map((row) => ({
+          type: 'notification_queued', employeeName: row.employees?.full_name ?? null,
+          actor: null, at: row.created_at, notificationKind: row.notification_kind, attempt: row.attempt_number,
+        }));
+      return [...queuedFromOutbox, ...recordedEvents].sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
+    },
+
+    async recordManagerAccountability({ workplaceId, incidentId, employeeId, outcome, reason }) {
+      if (!session) throw new Error('Please sign in to continue.');
+      if (!authorizedSites?.some((site) => site.id === workplaceId)) {
+        throw new Error('This workplace is not assigned to your administrator account.');
+      }
+      if (!incidentId || !employeeId || !['manager_marked_safe', 'manager_exception'].includes(outcome)) {
+        throw new Error('Choose an incident, employee, and manager outcome.');
+      }
+      const trimmedReason = typeof reason === 'string' ? reason.trim() : '';
+      if (trimmedReason.length < 5 || trimmedReason.length > 500) {
+        throw new Error('Enter an accountability reason of 5 to 500 characters.');
+      }
+      const result = await request('/rest/v1/rpc/record_manager_accountability', {
+        method: 'POST',
+        authenticated: true,
+        body: { p_incident_id: incidentId, p_employee_id: employeeId, p_outcome: outcome, p_reason: trimmedReason },
+      });
+      if (typeof result !== 'boolean') throw new Error('The server could not confirm the accountability outcome.');
+      return result;
     },
 
     async loadSiteEmployees(workplaceId) {
@@ -125,20 +285,33 @@ export function createSupabaseManagerClient({ url, publicKey, fetchImpl = fetch,
       if (employeeIds.size === 0) return [];
 
       const employeeQuery = new URLSearchParams({
-        select: 'id,customer_id,full_name,work_email,active',
+        select: 'id,customer_id,full_name,work_email,active,android_registrations:device_installations(active,registered_at,last_seen_at)',
         customer_id: `eq.${site.customerId}`,
         id: `in.(${[...employeeIds].join(',')})`,
         order: 'full_name.asc',
+        'android_registrations.device_kind': 'eq.employee_phone',
+        'android_registrations.platform': 'eq.android',
+        'android_registrations.expo_push_token': 'not.is.null',
+        'android_registrations.order': 'active.desc,last_seen_at.desc.nullslast,registered_at.desc,id.desc',
+        'android_registrations.limit': '1',
       });
       const employees = await request(`/rest/v1/employees?${employeeQuery}`, { authenticated: true });
       return (Array.isArray(employees) ? employees : [])
         .filter((employee) => employee.customer_id === site.customerId && employeeIds.has(employee.id))
-        .map((employee) => ({
-          id: employee.id,
-          name: employee.full_name ?? '',
-          email: employee.work_email ?? '',
-          active: employee.active === true,
-        }));
+        .map((employee) => {
+          const registrations = employee.android_registrations;
+          const newest = registrations?.[0];
+          return {
+            id: employee.id,
+            name: employee.full_name ?? '',
+            email: employee.work_email ?? '',
+            active: employee.active === true,
+            androidRegistration: {
+              status: newest ? (newest.active ? 'active' : 'inactive') : Array.isArray(registrations) ? 'none' : 'unknown',
+              at: newest?.last_seen_at ?? newest?.registered_at ?? null,
+            },
+          };
+        });
     },
 
     async loadSiteWorkstationEnrollments(workplaceId) {
@@ -321,6 +494,7 @@ export function createSupabaseManagerClient({ url, publicKey, fetchImpl = fetch,
       const oldSession = session;
       session = null;
       authorizedSites = null;
+      managerIdentity = null;
       if (oldSession) {
         try {
           await fetchImpl(`${baseUrl}/auth/v1/logout`, {

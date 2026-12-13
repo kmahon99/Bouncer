@@ -1,9 +1,44 @@
 import { createSupabaseManagerClient } from './supabaseManager.mjs';
+import { filterIncidentRoster } from './manifestActions.mjs';
 
 const status = document.querySelector('#auth-status');
 const form = document.querySelector('#auth-form');
 const contextPanel = document.querySelector('#admin-context');
 const submitButton = document.querySelector('#auth-submit');
+const workplaceRosterStatus = document.querySelector('#roster-status');
+const workplaceRosterList = document.querySelector('#roster-list');
+const workplaceRosterRefresh = document.querySelector('#refresh-workplace-roster');
+const incidentStatus = document.querySelector('#site-incidents-status');
+const incidentList = document.querySelector('#site-incidents-list');
+const incidentRefresh = document.querySelector('#refresh-site-incidents');
+const incidentSelect = document.querySelector('#site-incident-select');
+const incidentRefreshNote = document.querySelector('#site-incident-refresh-note');
+const incidentRosterStatus = document.querySelector('#site-incident-roster-status');
+const incidentRosterTable = document.querySelector('#site-incident-roster-table');
+const incidentRosterRows = document.querySelector('#site-incident-roster-rows');
+const incidentRosterFilters = document.querySelector('#site-incident-roster-filters');
+const incidentRosterFilter = document.querySelector('#site-incident-roster-filter');
+const incidentVisibleCount = document.querySelector('#site-incident-visible-count');
+const incidentAudit = document.querySelector('#incident-audit');
+const incidentAuditStatus = document.querySelector('#incident-audit-status');
+const incidentAuditEvents = document.querySelector('#incident-audit-events');
+const accountabilityLabels = {
+  unconfirmed: 'Follow-up needed', manager_marked_safe: 'Manager marked safe',
+  manager_exception: 'Manager exception recorded', employee_reported_safe: 'Employee reported safe',
+  safe: 'Safe outcome recorded',
+};
+const accountabilityDialog = document.querySelector('#accountability-dialog');
+const accountabilityForm = document.querySelector('#accountability-form');
+const accountabilityStatus = document.querySelector('#accountability-status');
+const accountabilitySave = accountabilityForm.querySelector('button[type="submit"]');
+const accountabilityCancel = document.querySelector('#accountability-cancel');
+let accountabilityTarget = null;
+let incidentRequest = 0;
+let incidentRosterRequest = 0;
+let renderedRoster = null;
+let rosterView = null;
+let renderedAudit = null;
+let automaticRefreshRunning = false;
 let client = null;
 let managerContext = null;
 let sitePolicies = [];
@@ -47,11 +82,15 @@ form.addEventListener('submit', async (event) => {
 });
 
 document.querySelector('#auth-signout').addEventListener('click', async () => {
+  incidentRosterFilter.value = 'all';
+  void refreshSiteIncidents('');
   await client?.signOut();
   contextPanel.hidden = true;
   form.reset();
   form.hidden = false;
-  document.querySelector('#roster-list').replaceChildren();
+  workplaceRosterList.replaceChildren();
+  workplaceRosterRefresh.disabled = true;
+  workplaceRosterStatus.textContent = 'Select an assigned workplace to load its employee roster.';
   document.querySelector('#workstation-enrollment-list').replaceChildren();
   document.querySelector('#workstation-enrollment-status').textContent = 'Sign in and select an assigned workplace to view workstation requests.';
   document.querySelector('#admin-site-select').replaceChildren();
@@ -61,10 +100,12 @@ document.querySelector('#auth-signout').addEventListener('click', async () => {
 
 document.querySelector('#admin-site-select').addEventListener('change', async (event) => {
   const siteSelect = event.currentTarget;
+  const selectedSite = siteSelect.selectedOptions[0];
   const workplaceId = siteSelect.value;
-  const rosterStatus = document.querySelector('#roster-status');
-  const list = document.querySelector('#roster-list');
-  list.replaceChildren();
+  incidentRosterFilter.value = 'all';
+  void refreshSiteIncidents(workplaceId);
+  workplaceRosterList.replaceChildren();
+  workplaceRosterRefresh.disabled = true;
   const workstationList = document.querySelector('#workstation-enrollment-list');
   const workstationStatus = document.querySelector('#workstation-enrollment-status');
   workstationList.replaceChildren();
@@ -72,13 +113,13 @@ document.querySelector('#admin-site-select').addEventListener('change', async (e
   document.querySelector('#policy-fields').hidden = true;
   document.querySelector('#published-policy-summary').textContent = '';
   if (!workplaceId) {
-    rosterStatus.textContent = 'Select an assigned workplace to load its employee roster.';
+    workplaceRosterStatus.textContent = 'Select an assigned workplace to load its employee roster.';
     workstationStatus.textContent = 'Select an assigned workplace to load workstation requests.';
     return;
   }
 
   siteSelect.disabled = true;
-  rosterStatus.textContent = 'Loading the assigned workplace roster…';
+  workplaceRosterStatus.textContent = 'Loading the assigned workplace roster…';
   workstationStatus.textContent = 'Loading this workplace’s workstation requests…';
   document.querySelector('#policy-status').textContent = 'Loading the published site procedure…';
   try {
@@ -87,32 +128,363 @@ document.querySelector('#admin-site-select').addEventListener('change', async (e
       client.loadSitePolicies(workplaceId),
       client.loadSiteWorkstationEnrollments(workplaceId),
     ]);
+    if (siteSelect.selectedOptions[0] !== selectedSite) return;
     sitePolicies = policies;
-    if (employees.length === 0) {
-      rosterStatus.textContent = 'No employees are associated with this workplace.';
-    } else {
-      rosterStatus.textContent = `${employees.length} employee record${employees.length === 1 ? '' : 's'} · Supabase · read only`;
-      for (const employee of employees) {
-        const item = document.createElement('li');
-        const name = document.createElement('strong');
-        name.textContent = employee.name || 'Unnamed employee';
-        const details = document.createElement('small');
-        details.textContent = `${employee.email || 'No work email'} · ${employee.active ? 'Active' : 'Inactive'}`;
-        item.append(name, details);
-        list.append(item);
-      }
-    }
+    renderWorkplaceRoster(employees);
     renderWorkstationEnrollments(workplaceId, enrollments);
     renderSitePolicy(workplaceId, policies);
   } catch (error) {
+    if (siteSelect.selectedOptions[0] !== selectedSite) return;
     const message = error instanceof Error ? error.message : 'Could not load this workplace data.';
-    rosterStatus.textContent = message;
+    workplaceRosterStatus.textContent = message;
     workstationStatus.textContent = message;
     document.querySelector('#policy-status').textContent = message;
   } finally {
-    siteSelect.disabled = false;
+    if (siteSelect.selectedOptions[0] === selectedSite) {
+      siteSelect.disabled = false;
+      workplaceRosterRefresh.disabled = false;
+    }
   }
 });
+
+workplaceRosterRefresh.addEventListener('click', async () => {
+  const siteSelect = document.querySelector('#admin-site-select');
+  const selectedSite = siteSelect.selectedOptions[0];
+  if (!selectedSite?.value) return;
+  workplaceRosterRefresh.disabled = true;
+  workplaceRosterStatus.textContent = 'Refreshing the workplace roster…';
+  try {
+    const employees = await client.loadSiteEmployees(selectedSite.value);
+    if (siteSelect.selectedOptions[0] === selectedSite) renderWorkplaceRoster(employees);
+  } catch {
+    if (siteSelect.selectedOptions[0] === selectedSite) {
+      workplaceRosterStatus.textContent = 'Could not refresh the workplace roster. Displayed records may be out of date.';
+    }
+  } finally {
+    if (siteSelect.selectedOptions[0] === selectedSite) workplaceRosterRefresh.disabled = false;
+  }
+});
+
+function renderWorkplaceRoster(employees) {
+  workplaceRosterList.replaceChildren();
+  if (!employees.length) {
+    workplaceRosterStatus.textContent = 'No employees are associated with this workplace.';
+    return;
+  }
+  const active = employees.filter((employee) => employee.active);
+  const registered = active.filter((employee) => employee.androidRegistration.status === 'active').length;
+  workplaceRosterStatus.textContent = `${registered} of ${active.length} active employees have an active Android push registration. Phone reachability is unknown.`;
+  const labels = {
+    active: 'Active Android push registration',
+    inactive: 'Inactive Android push registration',
+    none: 'No Android push registration recorded',
+    unknown: 'Android registration status unavailable',
+  };
+  for (const employee of employees) {
+    const item = document.createElement('li');
+    const name = document.createElement('strong');
+    name.textContent = employee.name || 'Unnamed employee';
+    const details = document.createElement('small');
+    details.textContent = `${employee.email || 'No work email'} · ${employee.active ? 'Active employee' : 'Inactive employee'}`;
+    const registration = document.createElement('small');
+    registration.textContent = labels[employee.androidRegistration.status] +
+      (employee.androidRegistration.at ? ` · Last registration activity ${formatEnrollmentTime(employee.androidRegistration.at)}` : '');
+    item.append(name, details, registration);
+    workplaceRosterList.append(item);
+  }
+}
+
+incidentRefresh.addEventListener('click', () => {
+  void refreshSiteIncidents(document.querySelector('#admin-site-select').value);
+});
+
+incidentSelect.addEventListener('change', () => {
+  incidentRosterFilter.value = 'all';
+  void refreshIncidentRoster(document.querySelector('#admin-site-select').value, incidentSelect.value);
+});
+
+incidentRosterFilter.addEventListener('change', () => {
+  if (rosterView) renderIncidentRoster(rosterView);
+});
+
+setInterval(async () => {
+  const option = incidentSelect.selectedOptions[0];
+  if (document.hidden || automaticRefreshRunning || incidentRefresh.disabled ||
+      accountabilityDialog.open || accountabilitySave.disabled || option?.dataset.status !== 'active') return;
+  const workplaceId = document.querySelector('#admin-site-select').value;
+  automaticRefreshRunning = true;
+  try {
+    const incidents = await client.loadSiteIncidents(workplaceId);
+    if (incidentSelect.selectedOptions[0] !== option || accountabilityDialog.open || accountabilitySave.disabled) return;
+    if (incidents.find((incident) => incident.id === option.value)?.status !== 'active') {
+      await refreshSiteIncidents(workplaceId);
+    } else {
+      await refreshIncidentRoster(workplaceId, option.value, { background: true });
+    }
+  } catch {
+    if (incidentSelect.selectedOptions[0] === option) {
+      incidentRosterStatus.textContent = 'Could not refresh incident status. The displayed roster may be out of date.';
+    }
+  } finally {
+    automaticRefreshRunning = false;
+  }
+}, 10_000);
+
+accountabilityCancel.addEventListener('click', () => accountabilityDialog.close());
+accountabilityDialog.addEventListener('cancel', (event) => {
+  if (accountabilitySave.disabled) event.preventDefault();
+});
+accountabilityForm.addEventListener('submit', async (event) => {
+  event.preventDefault();
+  if (!accountabilityTarget || accountabilitySave.disabled) return;
+  const target = accountabilityTarget;
+  const values = new FormData(accountabilityForm);
+  accountabilitySave.disabled = true;
+  accountabilityCancel.disabled = true;
+  accountabilityStatus.textContent = 'Saving outcome…';
+  try {
+    const changed = await client.recordManagerAccountability({
+      ...target, outcome: values.get('outcome'), reason: values.get('reason'),
+    });
+    accountabilityDialog.close();
+    await refreshSiteIncidents(target.workplaceId);
+    if (incidentSelect.value === target.incidentId) {
+      incidentRosterStatus.textContent += changed ? ' Outcome saved.' : ' This outcome was already recorded.';
+    }
+  } catch (error) {
+    accountabilityStatus.textContent = error instanceof Error ? error.message : 'Could not save the accountability outcome.';
+  } finally {
+    accountabilitySave.disabled = false;
+    accountabilityCancel.disabled = false;
+  }
+});
+
+async function refreshSiteIncidents(workplaceId) {
+  const requestId = ++incidentRequest;
+  const previousIncident = incidentSelect.value;
+  incidentList.replaceChildren();
+  incidentSelect.replaceChildren();
+  incidentSelect.disabled = true;
+  void refreshIncidentRoster('', '');
+  incidentRefresh.disabled = true;
+  if (!workplaceId) {
+    incidentStatus.textContent = 'Select an assigned workplace to view its recent incidents.';
+    return;
+  }
+  incidentStatus.textContent = 'Loading incidents…';
+  try {
+    const incidents = await client.loadSiteIncidents(workplaceId);
+    if (requestId !== incidentRequest) return;
+    incidentStatus.textContent = incidents.length ? 'Showing up to 10 recent incidents.' : 'No incidents recorded for this workplace.';
+    for (const incident of incidents) {
+      const item = document.createElement('li');
+      const title = document.createElement('strong');
+      const state = { active: 'Active', resolved: 'Resolved', aborted: 'Aborted' }[incident.status] ?? 'Unknown status';
+      title.textContent = `${incident.title} · ${state}`;
+      const times = document.createElement('small');
+      times.textContent = `Declared ${formatEnrollmentTime(incident.declaredAt)}` +
+        (incident.endedAt ? ` · Ended ${formatEnrollmentTime(incident.endedAt)}` : '');
+      item.append(title, times);
+      incidentList.append(item);
+      const option = new Option(`${incident.title} · ${state} · ${formatEnrollmentTime(incident.declaredAt)}`, incident.id);
+      option.dataset.status = incident.status;
+      incidentSelect.add(option);
+    }
+    if (incidents.length) {
+      incidentSelect.disabled = false;
+      incidentSelect.value = incidents.find((incident) => incident.id === previousIncident)?.id
+        ?? incidents.find((incident) => incident.status === 'active')?.id
+        ?? incidents[0].id;
+      await refreshIncidentRoster(workplaceId, incidentSelect.value);
+    }
+  } catch (error) {
+    if (requestId === incidentRequest) incidentStatus.textContent = error instanceof Error ? error.message : 'Could not load incident status.';
+  } finally {
+    if (requestId === incidentRequest) incidentRefresh.disabled = false;
+  }
+}
+
+async function refreshIncidentRoster(workplaceId, incidentId, { background = false } = {}) {
+  const requestId = ++incidentRosterRequest;
+  if (!background) {
+    renderedRoster = null;
+    rosterView = null;
+    incidentRosterFilters.hidden = true;
+    renderedAudit = null;
+    incidentAuditEvents.replaceChildren();
+    incidentAudit.hidden = !incidentId || !workplaceId;
+    incidentAuditStatus.textContent = 'Loading audit history…';
+    incidentRosterRows.replaceChildren();
+    incidentRosterTable.hidden = true;
+    incidentRefreshNote.hidden = incidentSelect.selectedOptions[0]?.dataset.status !== 'active';
+  }
+  if (!incidentId || !workplaceId) {
+    incidentRosterStatus.textContent = 'Choose an incident to view its roster.';
+    return;
+  }
+  if (!background) incidentRosterStatus.textContent = 'Loading incident roster…';
+  try {
+    const [rosterResult, deliveryResult, auditResult] = await Promise.allSettled([
+      client.loadIncidentRoster(workplaceId, incidentId),
+      client.loadIncidentPhoneDeliveries(workplaceId, incidentId),
+      client.loadIncidentAuditHistory(workplaceId, incidentId),
+    ]);
+    if (requestId !== incidentRosterRequest || (background && (accountabilityDialog.open || accountabilitySave.disabled))) return;
+    if (auditResult.status === 'fulfilled') {
+      renderIncidentAudit(auditResult.value);
+    } else {
+      incidentAuditStatus.textContent = renderedAudit
+        ? 'Could not refresh audit history. The displayed events may be out of date.'
+        : 'Could not load audit history.';
+    }
+    if (rosterResult.status === 'rejected') throw rosterResult.reason;
+    const roster = rosterResult.value;
+    const acknowledged = roster.filter((row) => row.responseStatus === 'acknowledged').length;
+    const followUp = filterIncidentRoster(roster, 'follow_up').length;
+    incidentRosterStatus.textContent = roster.length
+      ? `${acknowledged} of ${roster.length} acknowledged · ${followUp} still need accountability follow-up.`
+      : 'No employee records were captured for this incident.';
+    const deliveries = deliveryResult.status === 'fulfilled' ? deliveryResult.value : null;
+    rosterView = { workplaceId, incidentId, roster, deliveries };
+    renderIncidentRoster(rosterView);
+  } catch (error) {
+    if (requestId === incidentRosterRequest) {
+      incidentRosterStatus.textContent = background
+        ? 'Could not refresh the roster. The displayed records may be out of date.'
+        : error instanceof Error ? error.message : 'Could not load the roster.';
+    }
+  }
+}
+
+function renderIncidentRoster({ workplaceId, incidentId, roster, deliveries }) {
+  const filter = incidentRosterFilter.value;
+  const visible = filterIncidentRoster(roster, filter);
+  incidentRosterFilters.hidden = roster.length === 0;
+  incidentVisibleCount.textContent = visible.length
+    ? `Showing ${visible.length} of ${roster.length} employees.`
+    : 'No employees match this filter.';
+  const snapshot = JSON.stringify([filter, roster, deliveries ? [...deliveries] : null]);
+  if (snapshot === renderedRoster) return;
+  renderedRoster = snapshot;
+  incidentRosterRows.replaceChildren();
+  for (const employee of visible) {
+    const response = {
+      acknowledged: 'Acknowledged', unacknowledged: 'Awaiting acknowledgement',
+      unreachable: 'Unreachable', denied_access: 'Access denied',
+    }[employee.responseStatus] ?? 'Response unknown';
+    const accountability = accountabilityLabels[employee.accountabilityStatus] ?? 'Accountability unknown';
+    const row = document.createElement('tr');
+    for (const [label, time] of [[employee.name, null], [response, employee.acknowledgedAt], [accountability, employee.accountabilityAt]]) {
+      const cell = document.createElement('td');
+      cell.textContent = label;
+      if (time) {
+        const timestamp = document.createElement('small');
+        timestamp.textContent = formatEnrollmentTime(time);
+        cell.append(timestamp);
+      }
+      row.append(cell);
+    }
+    const delivery = document.createElement('td');
+    renderPhoneDelivery(delivery, deliveries ? deliveries.get(employee.employeeId) ?? [] : null);
+    row.insertBefore(delivery, row.children[1]);
+    if (incidentSelect.selectedOptions[0]?.dataset.status === 'active') {
+      const action = document.createElement('button');
+      action.type = 'button';
+      action.textContent = employee.accountabilityStatus === 'unconfirmed' ? 'Record outcome' : 'Update outcome';
+      action.setAttribute('aria-label', `${action.textContent} for ${employee.name}`);
+      action.addEventListener('click', () => {
+        accountabilityTarget = { workplaceId, incidentId, employeeId: employee.employeeId };
+        accountabilityForm.reset();
+        accountabilityStatus.textContent = '';
+        document.querySelector('#accountability-employee').textContent = `${employee.name} · ${accountability}`;
+        accountabilityDialog.showModal();
+      });
+      row.lastElementChild.append(action);
+    }
+    incidentRosterRows.append(row);
+  }
+  incidentRosterTable.hidden = visible.length === 0;
+}
+
+function renderIncidentAudit(events) {
+  incidentAuditStatus.textContent = events.length ? 'Most recent first.' : 'No audit events recorded.';
+  const snapshot = JSON.stringify(events);
+  if (renderedAudit === snapshot) return;
+  renderedAudit = snapshot;
+  incidentAuditEvents.replaceChildren();
+  const labels = {
+    incident_declared: 'Incident declared', employee_acknowledged: 'Employee acknowledged',
+    manager_accountability_recorded: 'Manager outcome recorded', incident_resolved: 'Incident resolved',
+    incident_aborted: 'Incident aborted',
+    notification_queued: 'Queued', notification_provider_accepted: 'Expo accepted (phone receipt unknown)',
+    notification_provider_failed: 'Expo rejected', notification_provider_unknown: 'Delivery outcome unknown',
+    notification_stopped: 'Stopped before sending',
+  };
+  const notificationReasons = {
+    lease_expired: 'The send lease expired before an outcome was recorded.',
+    incident_ended_before_send: 'The incident ended before the alert was sent.',
+    incident_ended_during_send: 'The incident ended while the alert was being sent.',
+  };
+  for (const event of events) {
+    const notification = event.type.startsWith('notification_');
+    const kind = { incident: 'Phone alert', resolution: 'End notice' }[event.notificationKind] ?? 'Phone notification';
+    const item = document.createElement('li');
+    const title = document.createElement('strong');
+    title.textContent = [notification ? kind : null, labels[event.type], event.employeeName].filter(Boolean).join(' · ');
+    const attribution = document.createElement('small');
+    attribution.textContent = [
+      formatEnrollmentTime(event.at),
+      event.actor ?? (notification ? null : 'Actor unavailable'),
+      event.attempt ? `Attempt ${event.attempt}` : null,
+    ].filter(Boolean).join(' · ');
+    item.append(title, attribution);
+    if (event.type === 'manager_accountability_recorded') {
+      const transition = document.createElement('div');
+      transition.textContent = `${accountabilityLabels[event.previous] ?? 'Previous outcome unknown'} → ${accountabilityLabels[event.outcome] ?? 'Outcome unknown'}`;
+      item.append(transition);
+    }
+    const reasonText = notification ? notificationReasons[event.reason] : event.reason;
+    if (reasonText) {
+      const reason = document.createElement('div');
+      reason.textContent = reasonText;
+      item.append(reason);
+    }
+    incidentAuditEvents.append(item);
+  }
+}
+
+function renderPhoneDelivery(cell, attempts) {
+  if (!attempts) {
+    cell.textContent = 'Delivery records unavailable';
+    return;
+  }
+  const stages = [['incident', 'Alert'], ['resolution', 'End notice']];
+  const labels = {
+    queued: 'Queued', sending: 'Sending', provider_accepted: 'Expo accepted (phone receipt unknown)',
+    provider_failed: 'Expo rejected', provider_unknown: 'Outcome unknown',
+    provider_delivered: 'Provider reported delivery', acknowledged: 'Device receipt recorded', stopped: 'Stopped',
+  };
+  for (const [kind, title] of stages) {
+    const matching = attempts.filter((attempt) => attempt.kind === kind);
+    if (!matching.length && kind === 'resolution') continue;
+    const groups = new Map();
+    for (const attempt of matching) {
+      const label = labels[attempt.state] ?? 'Outcome unknown';
+      groups.set(label, (groups.get(label) ?? 0) + 1);
+    }
+    const line = document.createElement('div');
+    const summary = [...groups].map(([label, count]) => matching.length === 1 ? label : `${count} × ${label}`).join(', ');
+    line.textContent = `${title} · ${summary || 'No push recorded'}`;
+    const latest = matching.reduce((time, attempt) =>
+      attempt.at && (!time || Date.parse(attempt.at) > Date.parse(time)) ? attempt.at : time, null);
+    if (latest) {
+      const timestamp = document.createElement('small');
+      timestamp.textContent = `Last queued or attempted ${formatEnrollmentTime(latest)}`;
+      line.append(timestamp);
+    }
+    cell.append(line);
+  }
+}
 
 document.querySelector('#policy-type').addEventListener('change', () => {
   const selected = sitePolicies.find((policy) => policy.id === document.querySelector('#policy-type').value);

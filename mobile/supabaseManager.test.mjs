@@ -24,6 +24,46 @@ test('sign-in sends credentials to Supabase Auth and loads only the caller assig
       { customer_id: 'customer-1', workplace_id: 'site-1', assigned_at: '2026-11-24T10:00:00Z' },
     ]);
     if (String(url).includes('workplace_policy_owner_assignments')) return response(200, []);
+    if (new URL(url).pathname === '/rest/v1/incidents') {
+      return response(200, [{
+        id: 'drill', customer_id: 'customer-1', workplace_id: 'site-1', status: 'resolved',
+        declared_at: '2026-12-13T10:00:00Z', resolved_at: '2026-12-13T10:05:00Z',
+        incidentTypeName: 'Fire drill',
+      }, { id: 'other', customer_id: 'customer-1', workplace_id: 'site-other' }]);
+    }
+    if (new URL(url).pathname === '/rest/v1/incident_roster') {
+      return response(200, [{
+        customer_id: 'customer-1', workplace_id: 'site-1', incident_id: 'drill', employee_id: 'employee-1',
+        response_status: 'acknowledged', acknowledged_at: '2026-12-13T10:01:00Z',
+        safety_status: 'unconfirmed', safety_checked_at: null, employees: { full_name: 'Employee 001' },
+      }, {
+        customer_id: 'customer-1', workplace_id: 'site-1', incident_id: 'other', employee_id: 'employee-2',
+      }]);
+    }
+    if (new URL(url).pathname === '/rest/v1/push_deliveries') {
+      const delivery = { customer_id: 'customer-1', workplace_id: 'site-1', incident_id: 'drill', employee_id: 'employee-1' };
+      return response(200, [
+        { ...delivery, id: 'initial-alert', device_installation_id: 'phone-1', notification_kind: 'incident', attempt_number: 1, state: 'provider_failed', created_at: '2026-12-13T10:00:00Z' },
+        { ...delivery, device_installation_id: 'phone-2', notification_kind: 'incident', attempt_number: 1, state: 'provider_unknown' },
+        { ...delivery, device_installation_id: 'phone-1', notification_kind: 'incident', attempt_number: 2, state: 'provider_accepted', attempted_at: '2026-12-13T10:01:00Z' },
+        { ...delivery, id: 'end-notice', device_installation_id: 'phone-1', notification_kind: 'resolution', attempt_number: 1, state: 'queued', created_at: '2026-12-13T10:05:00Z' },
+        { ...delivery, workplace_id: 'site-other', device_installation_id: 'phone-other', notification_kind: 'incident', attempt_number: 1, state: 'provider_accepted' },
+      ]);
+    }
+    if (new URL(url).pathname === '/rest/v1/rpc/record_manager_accountability') return response(200, true);
+    if (new URL(url).pathname === '/rest/v1/incident_events') {
+      const event = { customer_id: 'customer-1', workplace_id: 'site-1', incident_id: 'drill', event_type: 'manager_accountability_recorded' };
+      return response(200, [
+        { ...event, actor_user_id: 'admin-user', employees: { full_name: 'Employee 001' },
+          occurred_at: '2026-12-13T10:02:00Z', old_state: 'unconfirmed', new_state: 'manager_exception', reason: 'Warden reported off site.' },
+        { ...event, workplace_id: 'site-other' },
+        { ...event, event_type: 'location_observed' },
+        { ...event, event_type: 'notification_provider_accepted', delivery_id: 'end-notice',
+          employees: { full_name: 'Employee 001' }, occurred_at: '2026-12-13T10:05:05Z' },
+        { ...event, event_type: 'notification_queued', notification_kind: 'resolution', delivery_id: 'end-notice',
+          employees: { full_name: 'Employee 001' }, occurred_at: '2026-12-13T10:05:00Z' },
+      ]);
+    }
     if (String(url).includes('workplaces')) return response(200, [
       { id: 'site-1', customer_id: 'customer-1', name: 'Dublin Office' },
       { id: 'site-other', customer_id: 'customer-1', name: 'Other Office' },
@@ -42,6 +82,68 @@ test('sign-in sends credentials to Supabase Auth and loads only the caller assig
   assert.equal(requests[0].url, 'http://127.0.0.1:54321/auth/v1/token?grant_type=password');
   assert.equal(requests[0].options.headers.apikey, publicConfig.publicKey);
   assert.equal(requests[0].options.body, JSON.stringify({ email: 'admin@example.test', password: 'correct horse' }));
+  const before = requests.length;
+  await assert.rejects(() => client.loadSiteIncidents('site-other'), /not assigned/i);
+  assert.equal(requests.length, before);
+  assert.deepEqual(await client.loadSiteIncidents('site-1'), [{
+    id: 'drill', title: 'Fire drill', status: 'resolved',
+    declaredAt: '2026-12-13T10:00:00Z', endedAt: '2026-12-13T10:05:00Z',
+  }]);
+  const incidentQuery = new URL(requests.at(-1).url).searchParams;
+  assert.equal(incidentQuery.get('customer_id'), 'eq.customer-1');
+  assert.equal(incidentQuery.get('workplace_id'), 'eq.site-1');
+  assert.equal(incidentQuery.get('limit'), '10');
+  await assert.rejects(() => client.loadIncidentRoster('site-other', 'drill'), /not assigned/i);
+  assert.deepEqual(await client.loadIncidentRoster('site-1', 'drill'), [{
+    employeeId: 'employee-1', name: 'Employee 001', responseStatus: 'acknowledged',
+    acknowledgedAt: '2026-12-13T10:01:00Z', accountabilityStatus: 'unconfirmed', accountabilityAt: null,
+  }]);
+  const rosterQuery = new URL(requests.at(-1).url).searchParams;
+  assert.equal(rosterQuery.get('customer_id'), 'eq.customer-1');
+  assert.equal(rosterQuery.get('workplace_id'), 'eq.site-1');
+  assert.equal(rosterQuery.get('incident_id'), 'eq.drill');
+  await assert.rejects(() => client.loadIncidentPhoneDeliveries('site-other', 'drill'), /not assigned/i);
+  const delivery = await client.loadIncidentPhoneDeliveries('site-1', 'drill');
+  assert.deepEqual(delivery.get('employee-1'), [
+    { kind: 'incident', state: 'provider_accepted', at: '2026-12-13T10:01:00Z' },
+    { kind: 'incident', state: 'provider_unknown', at: null },
+    { kind: 'resolution', state: 'queued', at: '2026-12-13T10:05:00Z' },
+  ]);
+  const deliveryQuery = new URL(requests.at(-1).url).searchParams;
+  assert.equal(deliveryQuery.get('customer_id'), 'eq.customer-1');
+  assert.equal(deliveryQuery.get('workplace_id'), 'eq.site-1');
+  assert.equal(deliveryQuery.get('incident_id'), 'eq.drill');
+  assert.doesNotMatch(deliveryQuery.get('select'), /token|provider_error/);
+  const accountability = {
+    workplaceId: 'site-1', incidentId: 'drill', employeeId: 'employee-1',
+    outcome: 'manager_exception', reason: '  Floor warden reported the employee off site.  ',
+  };
+  const beforeAccountability = requests.length;
+  await assert.rejects(() => client.recordManagerAccountability({ ...accountability, workplaceId: 'site-other' }), /not assigned/i);
+  await assert.rejects(() => client.recordManagerAccountability({ ...accountability, reason: '   ' }), /reason/i);
+  await assert.rejects(() => client.recordManagerAccountability({ ...accountability, outcome: 'employee_reported_safe' }), /outcome/i);
+  assert.equal(requests.length, beforeAccountability);
+  assert.equal(await client.recordManagerAccountability(accountability), true);
+  assert.deepEqual(JSON.parse(requests.at(-1).options.body), {
+    p_incident_id: 'drill', p_employee_id: 'employee-1', p_outcome: 'manager_exception',
+    p_reason: 'Floor warden reported the employee off site.',
+  });
+  assert.equal(requests.at(-1).options.method, 'POST');
+  await assert.rejects(() => client.loadIncidentAuditHistory('site-other', 'drill'), /not assigned/i);
+  const history = await client.loadIncidentAuditHistory('site-1', 'drill');
+  assert.deepEqual(history.filter((event) => event.type === 'manager_accountability_recorded'), [{
+    type: 'manager_accountability_recorded', employeeName: 'Employee 001', actor: 'admin@example.test',
+    at: '2026-12-13T10:02:00Z', previous: 'unconfirmed', outcome: 'manager_exception', reason: 'Warden reported off site.',
+  }]);
+  assert.deepEqual(history.filter((event) => event.type.startsWith('notification_')).map(({ type, notificationKind }) =>
+    [type, notificationKind]), [
+    ['notification_provider_accepted', 'resolution'], ['notification_queued', 'resolution'], ['notification_queued', 'incident'],
+  ]);
+  const auditQuery = new URL(requests.findLast(({ url }) => new URL(url).pathname === '/rest/v1/incident_events').url).searchParams;
+  assert.equal(auditQuery.get('order'), 'occurred_at.desc,id.desc');
+  assert.equal(auditQuery.get('incident_id'), 'eq.drill');
+  assert.match(auditQuery.get('event_type'), /manager_accountability_recorded/);
+  assert.doesNotMatch(auditQuery.get('select'), /(?:^|,)details(?:,|$)|location|device_installation_id/);
   assert.ok(requests.slice(1).every(({ options }) => options.headers.Authorization === 'Bearer access-token'));
 });
 
@@ -136,10 +238,14 @@ test('loads a site roster only for an assigned site and intersects it with site 
       if (target.includes('employee_workplaces')) return response(200, [
         { customer_id: 'customer-1', workplace_id: 'site-1', employee_id: 'employee-1' },
         { customer_id: 'customer-1', workplace_id: 'site-1', employee_id: 'employee-2' },
+        { customer_id: 'customer-1', workplace_id: 'site-1', employee_id: 'employee-3' },
       ]);
       if (target.includes('/rest/v1/employees')) return response(200, [
-        { id: 'employee-1', customer_id: 'customer-1', full_name: 'A. Employee', work_email: 'a@example.test', active: true },
-        { id: 'employee-2', customer_id: 'customer-1', full_name: 'B. Employee', work_email: 'b@example.test', active: false },
+        { id: 'employee-1', customer_id: 'customer-1', full_name: 'A. Employee', work_email: 'a@example.test', active: true,
+          android_registrations: [{ active: true, last_seen_at: '2026-12-13T10:00:00Z' }] },
+        { id: 'employee-2', customer_id: 'customer-1', full_name: 'B. Employee', work_email: 'b@example.test', active: false,
+          android_registrations: [{ active: false, last_seen_at: null, registered_at: '2026-12-11T10:00:00Z' }] },
+        { id: 'employee-3', customer_id: 'customer-1', full_name: 'C. Employee', work_email: 'c@example.test', active: true, android_registrations: [] },
         { id: 'employee-outside', customer_id: 'customer-1', full_name: 'Outside Site', work_email: 'outside@example.test', active: true },
       ]);
       throw new Error(`Unexpected request ${target}`);
@@ -150,9 +256,18 @@ test('loads a site roster only for an assigned site and intersects it with site 
 
   const employees = await client.loadSiteEmployees('site-1');
   assert.deepEqual(employees, [
-    { id: 'employee-1', name: 'A. Employee', email: 'a@example.test', active: true },
-    { id: 'employee-2', name: 'B. Employee', email: 'b@example.test', active: false },
+    { id: 'employee-1', name: 'A. Employee', email: 'a@example.test', active: true,
+      androidRegistration: { status: 'active', at: '2026-12-13T10:00:00Z' } },
+    { id: 'employee-2', name: 'B. Employee', email: 'b@example.test', active: false,
+      androidRegistration: { status: 'inactive', at: '2026-12-11T10:00:00Z' } },
+    { id: 'employee-3', name: 'C. Employee', email: 'c@example.test', active: true,
+      androidRegistration: { status: 'none', at: null } },
   ]);
+  const phoneQuery = new URL(requests.at(-1)).searchParams;
+  assert.equal(phoneQuery.get('android_registrations.device_kind'), 'eq.employee_phone');
+  assert.equal(phoneQuery.get('android_registrations.platform'), 'eq.android');
+  assert.equal(phoneQuery.get('android_registrations.limit'), '1');
+  assert.doesNotMatch(phoneQuery.get('select'), /token/);
   assert.match(requests.find((url) => url.includes('employee_workplaces')), /workplace_id=eq\.site-1/);
 
   const requestCount = requests.length;
