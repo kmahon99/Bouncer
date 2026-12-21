@@ -62,6 +62,7 @@ test('sign-in sends credentials to Supabase Auth and loads only the caller assig
       ]);
     }
     if (new URL(url).pathname === '/rest/v1/rpc/record_manager_accountability') return response(200, true);
+    if (new URL(url).pathname === '/rest/v1/rpc/end_workplace_incident') return response(200, true);
     if (new URL(url).pathname === '/rest/v1/incident_events') {
       const event = { customer_id: 'customer-1', workplace_id: 'site-1', incident_id: 'drill', event_type: 'manager_accountability_recorded' };
       return response(200, [
@@ -140,6 +141,26 @@ test('sign-in sends credentials to Supabase Auth and loads only the caller assig
     p_reason: 'Floor warden reported the employee off site.',
   });
   assert.equal(requests.at(-1).options.method, 'POST');
+  const beforeEnd = requests.length;
+  const endInput = { workplaceId: 'site-1', incidentId: 'drill', outcome: 'resolved', reason: 'Emergency services cleared the hazard.', hazardCleared: true };
+  await assert.rejects(() => client.endWorkplaceIncident({ ...endInput, workplaceId: 'site-other' }), /not assigned/i);
+  await assert.rejects(() => client.endWorkplaceIncident({ ...endInput, outcome: 'active' }), /terminal state/i);
+  await assert.rejects(() => client.endWorkplaceIncident({ ...endInput, hazardCleared: false }), /hazard clearance/i);
+  await assert.rejects(() => client.endWorkplaceIncident({ ...endInput, outcome: 'aborted', hazardCleared: true }), /must not be recorded/i);
+  await assert.rejects(() => client.endWorkplaceIncident({ ...endInput, reason: '  ' }), /reason/i);
+  assert.equal(requests.length, beforeEnd);
+  assert.equal(await client.endWorkplaceIncident(endInput), true);
+  assert.deepEqual(JSON.parse(requests.at(-1).options.body), {
+    p_incident_id: 'drill', p_outcome: 'resolved',
+    p_reason: 'Emergency services cleared the hazard.', p_hazard_cleared: true,
+  });
+  assert.equal(await client.endWorkplaceIncident({
+    workplaceId: 'site-1', incidentId: 'drill', outcome: 'aborted',
+    reason: 'Duplicate test declaration.', hazardCleared: false,
+  }), true);
+  assert.deepEqual(JSON.parse(requests.at(-1).options.body), {
+    p_incident_id: 'drill', p_outcome: 'aborted', p_reason: 'Duplicate test declaration.', p_hazard_cleared: false,
+  });
   await assert.rejects(() => client.loadIncidentAuditHistory('site-other', 'drill'), /not assigned/i);
   const history = await client.loadIncidentAuditHistory('site-1', 'drill');
   assert.deepEqual(history.filter((event) => event.type === 'manager_accountability_recorded'), [{
@@ -333,15 +354,19 @@ test('loads published site policies and publishes a new version through the auth
     p_incident_type_id: 'fire-type', p_instructions: 'Evacuate safely.',
     p_assembly_points: [{ name: 'North assembly', latitude: 51.5, longitude: -0.1, radiusMeters: 20 }],
   });
-  const incidentId = await client.declareWorkplaceIncident({ workplaceId: 'site-1', incidentTypeId: 'fire-type' });
+  const incidentId = await client.declareWorkplaceIncident({ workplaceId: 'site-1', incidentTypeId: 'fire-type', policyVersionId: 'published-v1' });
   assert.equal(incidentId, 'incident-123');
   const declareRequest = requests.find(({ target }) => target.includes('/rpc/declare_workplace_incident'));
   assert.equal(declareRequest.options.headers.Authorization, 'Bearer access-token');
   assert.deepEqual(JSON.parse(declareRequest.options.body), {
-    p_workplace_id: 'site-1', p_incident_type_id: 'fire-type',
+    p_workplace_id: 'site-1', p_incident_type_id: 'fire-type', p_expected_protocol_version_id: 'published-v1',
   });
   await assert.rejects(() => client.loadSitePolicies('unassigned-site'), /not assigned/i);
-  await assert.rejects(() => client.declareWorkplaceIncident({ workplaceId: 'unassigned-site', incidentTypeId: 'fire-type' }), /not assigned/i);
+  await assert.rejects(() => client.declareWorkplaceIncident({ workplaceId: 'unassigned-site', incidentTypeId: 'fire-type', policyVersionId: 'published-v1' }), /not assigned/i);
+  const declarationCount = requests.filter(({ target }) => target.includes('/rpc/declare_workplace_incident')).length;
+  await assert.rejects(() => client.declareWorkplaceIncident({ workplaceId: 'site-1', incidentTypeId: 'fire-type' }), /published policy version/i);
+  assert.equal(requests.filter(({ target }) => target.includes('/rpc/declare_workplace_incident')).length, declarationCount,
+    'declaration without an expected published policy version is rejected before the network call');
 });
 
 test('loads site-scoped workstation review requests and joins only matching site employee/device records', async () => {

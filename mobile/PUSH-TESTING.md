@@ -1,6 +1,6 @@
 # Push notification spike
 
-This is a local development spike, not a production service. Its incident API and synthetic manager controls are unauthenticated and keep data only in memory. The separate read-only site context uses Supabase Auth and database RLS. Do not expose the local server to the public internet.
+This is a local development spike, not a production service. The local incident API and synthetic manager controls are unauthenticated and keep data only in memory. Separate manager views use Supabase Auth and database RLS. Do not expose the local server to the public internet.
 
 ## Start the local server
 
@@ -68,11 +68,23 @@ The server exposes `GET /health` and `GET /api/incidents` for local inspection. 
 
 The top of `/admin` has a separate, read-only Supabase administrator sign-in. It authenticates with Supabase Auth, confirms the caller identity, and reads memberships, active workplace assignments, workplaces, and the selected site's employee roster through the user's access token. The roster is limited to employees associated with that assigned workplace. Supabase RLS remains the authorization boundary; the page does not send a chosen site ID as proof of access. Sessions are held in memory and end when the page is reloaded or the user signs out.
 
-The Supabase roster is a read-only directory view. It is not yet connected to incident presence, notifications, or accountability. The yellow notice below it identifies separate local synthetic controls whose sample manifest still comes from the in-memory prototype server.
+The Supabase roster is a directory view. The Supabase incident panel is a separate authenticated workflow: an assigned site admin can review and declare an incident from a published policy, then inspect its roster, alert delivery evidence, manager outcomes, and audit history. Declaration creates an incident and queues alerts; a running server-side worker is needed to attempt provider dispatch. Queueing or provider acceptance does not establish phone receipt or employee safety. The yellow notice below the authenticated sections identifies separate local synthetic controls whose sample manifest still comes from the in-memory prototype server.
+
+### Declare a Supabase incident
+
+1. Start the local Supabase stack, apply any pending additive migrations with `npx.cmd supabase migration up`, and start the `/admin` server with the local Supabase URL and publishable/anon key configured.
+2. Ensure the site has a published procedure. The designated policy owner publishes it; any assigned site administrator may declare it.
+3. In `/admin`, sign in and select the workplace. In **Declare a Supabase incident**, choose a published procedure version and select **Review & declare incident**.
+4. Check the workplace name, procedure name/version, employee instructions, and every assembly area. **Confirm declaration** creates the incident, immutable procedure snapshot, initial roster, audit event, and phone alert outbox entries. **Cancel** makes no declaration request.
+5. If a new policy is published after the review, the server rejects the stale confirmation. The page reloads the current policy; review the new version before trying again.
+6. Refresh or inspect the Supabase incident panel. A roster starts with all active site employees for accountability scope; it does not prove those employees are on site. Delivery labels are provider evidence and do not prove receipt. A workstation restriction is not connected.
+7. To end a test incident, record a manager outcome for every roster member. Select **Review end decision**. Resolve only after assessing and clearing the hazard, then enter a reason and confirm the hazard-clear checkbox. Abort a mistaken declaration with a reason. The terminal action is audited and queues phone end notices; run the worker to attempt sending.
+
+For actual push attempts in the local exercise, run the server-side worker as described in [the Supabase worker guide](../supabase/README.md#automatic-incident-push-worker). Do not use the local synthetic incident controls as a substitute for the authenticated Supabase workflow or with real staff.
 
 ## Link a synthetic employee phone to Supabase
 
-The Android app can now register a phone push token against an authenticated employee record. This is a prerequisite for Supabase-backed incident delivery; it does **not** yet route declared incidents to Supabase devices. Use synthetic test accounts only.
+The Android app can register a phone push token against an authenticated employee record. The Supabase declaration transaction queues alerts to active registered phones for the site, and the server-side worker attempts to send them. Use synthetic test accounts only; provider acceptance and device delivery are separate states.
 
 1. In local Supabase Studio (`http://127.0.0.1:54523`), create a separate test employee under **Authentication → Users**. Do not use the admin login as the employee test identity.
 2. Copy that test user's Auth UID. In the SQL Editor, link it to the first synthetic Demo Office employee and give it the employee role:
@@ -188,4 +200,4 @@ This demo roster uses placeholder identities (`Employee 001`, etc.). The first r
 
 The linked Android employee session now checks for active Supabase incidents when Bouncer opens or returns to the foreground. If one is active, the app displays its server-stored title and instructions and waits for the employee to select **Acknowledge and take action**. It re-registers the saved phone token on startup so older local sessions also retain the installation ID required for phone-bound acknowledgement. If more than one incident is active for the employee, Bouncer presents each for an explicit choice.
 
-The [Supabase push worker and synthetic lifecycle exercise](../supabase/README.md#automatic-incident-push-worker) cover initial alerts and end notices. The authenticated manager UI does not expose declaration, manual accountability, or resolution. The synthetic exercise uses the site-scoped RPCs for those actions. Location reports and **Report safe** still use the separate local prototype.
+The [Supabase push worker and synthetic lifecycle exercise](../supabase/README.md#automatic-incident-push-worker) cover initial alerts and end notices. The authenticated manager UI supports declaration, roster review, manual accountability, audit history, and reason-required resolve/abort. Location reports and **Report safe** still use the separate local prototype.

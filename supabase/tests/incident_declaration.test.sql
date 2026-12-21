@@ -1,6 +1,6 @@
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(20);
+select plan(21);
 create temporary table test_incident_ids (id uuid);
 grant select, insert on pg_temp.test_incident_ids to authenticated;
 
@@ -49,7 +49,8 @@ select public.publish_workplace_policy(
 );
 insert into pg_temp.test_incident_ids (id)
 select public.declare_workplace_incident(
-  'c6000000-0000-4000-8000-000000000001', 'c8000000-0000-4000-8000-000000000001'
+  'c6000000-0000-4000-8000-000000000001', 'c8000000-0000-4000-8000-000000000001',
+  (select id from public.incident_protocol_versions where incident_type_id = 'c8000000-0000-4000-8000-000000000001' order by version desc limit 1)
 );
 select isnt((select id from pg_temp.test_incident_ids), null,
   'assigned administrator can declare using a published policy');
@@ -85,6 +86,11 @@ select isnt(public.publish_workplace_policy(
   'c8000000-0000-4000-8000-000000000001', 'Use the west exit and meet at the garden.',
   '[{"name":"Garden","latitude":51.51,"longitude":-0.11,"radiusMeters":30}]'::jsonb
 ), null, 'policy owner can publish a later version');
+select throws_ok($$select public.declare_workplace_incident(
+  'c6000000-0000-4000-8000-000000000001', 'c8000000-0000-4000-8000-000000000001',
+  (select id from public.incident_protocol_versions where incident_type_id = 'c8000000-0000-4000-8000-000000000001' order by version asc limit 1)
+)$$, '40001', 'The published policy changed after review. Reload it and confirm the current version.',
+  'declaration rejects a policy version that changed after manager confirmation');
 select is((select policy_snapshot ->> 'version' from public.incidents
   where workplace_id = 'c6000000-0000-4000-8000-000000000001'),
   '1', 'later policy publication does not change the active incident snapshot');
@@ -98,7 +104,8 @@ select throws_ok($$update public.incidents
 select set_config('request.jwt.claim.sub', 'c4000000-0000-4000-8000-000000000002', true);
 set local role authenticated;
 select throws_ok($$select public.declare_workplace_incident(
-  'c6000000-0000-4000-8000-000000000001', 'c8000000-0000-4000-8000-000000000001'
+  'c6000000-0000-4000-8000-000000000001', 'c8000000-0000-4000-8000-000000000001',
+  (select id from public.incident_protocol_versions where incident_type_id = 'c8000000-0000-4000-8000-000000000001' order by version desc limit 1)
 )$$, '42501', 'Administrator is not assigned to this workplace.',
   'administrator cannot declare for an unassigned site');
 reset role;
@@ -106,11 +113,13 @@ reset role;
 select set_config('request.jwt.claim.sub', 'c4000000-0000-4000-8000-000000000001', true);
 set local role authenticated;
 select throws_ok($$select public.declare_workplace_incident(
-  'c6000000-0000-4000-8000-000000000001', 'c8000000-0000-4000-8000-000000000002'
+  'c6000000-0000-4000-8000-000000000001', 'c8000000-0000-4000-8000-000000000002',
+  'c8000000-0000-4000-8000-000000000099'
 )$$, '22023', 'No published policy exists for this incident type.',
   'incident cannot start without a published policy');
 select throws_ok($$select public.declare_workplace_incident(
-  'c6000000-0000-4000-8000-000000000001', 'c8000000-0000-4000-8000-000000000001'
+  'c6000000-0000-4000-8000-000000000001', 'c8000000-0000-4000-8000-000000000001',
+  (select id from public.incident_protocol_versions where incident_type_id = 'c8000000-0000-4000-8000-000000000001' order by version desc limit 1)
 )$$, '23505', 'An active incident already exists for this workplace.',
   'duplicate active site incident is rejected');
 reset role;

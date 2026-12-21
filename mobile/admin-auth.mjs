@@ -1,5 +1,6 @@
 import { createSupabaseManagerClient, getWorkstationCheckInFreshness, WORKSTATION_CHECK_IN_STALE_MINUTES } from './supabaseManager.mjs';
 import { filterIncidentRoster } from './manifestActions.mjs';
+import { confirmIncidentDeclaration, createIncidentDeclarationReview } from './incidentDeclaration.mjs';
 
 const status = document.querySelector('#auth-status');
 const form = document.querySelector('#auth-form');
@@ -26,6 +27,24 @@ const incidentVisibleCount = document.querySelector('#site-incident-visible-coun
 const incidentAudit = document.querySelector('#incident-audit');
 const incidentAuditStatus = document.querySelector('#incident-audit-status');
 const incidentAuditEvents = document.querySelector('#incident-audit-events');
+const declareSiteIncidentButton = document.querySelector('#declare-site-incident');
+const declareSiteIncidentStatus = document.querySelector('#declare-site-incident-status');
+const declareSiteIncidentType = document.querySelector('#declare-site-incident-type');
+const declarationDialog = document.querySelector('#declaration-dialog');
+const declarationReview = document.querySelector('#declaration-review');
+const declarationStatus = document.querySelector('#declaration-status');
+const declarationForm = document.querySelector('#declaration-form');
+const declarationConfirm = document.querySelector('#declaration-confirm');
+const declarationCancel = document.querySelector('#declaration-cancel');
+const endSiteIncidentButton = document.querySelector('#end-site-incident');
+const endSiteIncidentStatus = document.querySelector('#end-site-incident-status');
+const endIncidentDialog = document.querySelector('#end-incident-dialog');
+const endIncidentForm = document.querySelector('#end-incident-form');
+const endIncidentStatus = document.querySelector('#end-incident-status');
+const endIncidentSubmit = document.querySelector('#end-incident-submit');
+const endIncidentCancel = document.querySelector('#end-incident-cancel');
+const endIncidentOutcome = document.querySelector('#end-incident-outcome');
+const hazardClearanceField = document.querySelector('#hazard-clearance-field');
 const accountabilityLabels = {
   unconfirmed: 'Follow-up needed', manager_marked_safe: 'Manager marked safe',
   manager_exception: 'Manager exception recorded', employee_reported_safe: 'Employee reported safe',
@@ -46,6 +65,9 @@ let automaticRefreshRunning = false;
 let client = null;
 let managerContext = null;
 let sitePolicies = [];
+let activeSupabaseIncidentExists = false;
+let incidentStatusKnown = false;
+let pendingDeclarationReview = null;
 
 try {
   const configResponse = await fetch('/api/admin/config', { cache: 'no-store' });
@@ -110,6 +132,10 @@ document.querySelector('#admin-site-select').addEventListener('change', async (e
   const selectedSite = siteSelect.selectedOptions[0];
   const workplaceId = siteSelect.value;
   incidentRosterFilter.value = 'all';
+  sitePolicies = [];
+  activeSupabaseIncidentExists = false;
+  incidentStatusKnown = false;
+  renderIncidentDeclarationPanel();
   void refreshSiteIncidents(workplaceId);
   workplaceRosterList.replaceChildren();
   workplaceRosterRefresh.disabled = true;
@@ -118,7 +144,6 @@ document.querySelector('#admin-site-select').addEventListener('change', async (e
   workstationRefresh.disabled = true;
   workstationRefreshTime.textContent = '';
   workstationFreshnessNote.hidden = true;
-  sitePolicies = [];
   document.querySelector('#policy-fields').hidden = true;
   document.querySelector('#published-policy-summary').textContent = '';
   if (!workplaceId) {
@@ -142,6 +167,7 @@ document.querySelector('#admin-site-select').addEventListener('change', async (e
     renderWorkplaceRoster(employees);
     renderWorkstationEnrollments(workplaceId, enrollments);
     renderSitePolicy(workplaceId, policies);
+    renderIncidentDeclarationPanel();
   } catch (error) {
     if (siteSelect.selectedOptions[0] !== selectedSite) return;
     const message = error instanceof Error ? error.message : 'Could not load this workplace data.';
@@ -228,6 +254,7 @@ incidentRefresh.addEventListener('click', () => {
 
 incidentSelect.addEventListener('change', () => {
   incidentRosterFilter.value = 'all';
+  renderIncidentEndControls();
   void refreshIncidentRoster(document.querySelector('#admin-site-select').value, incidentSelect.value);
 });
 
@@ -238,7 +265,8 @@ incidentRosterFilter.addEventListener('change', () => {
 setInterval(async () => {
   const option = incidentSelect.selectedOptions[0];
   if (document.hidden || automaticRefreshRunning || incidentRefresh.disabled ||
-      accountabilityDialog.open || accountabilitySave.disabled || option?.dataset.status !== 'active') return;
+      accountabilityDialog.open || accountabilitySave.disabled || declarationDialog.open || declarationConfirm.disabled ||
+      endIncidentDialog.open || endIncidentSubmit.disabled || option?.dataset.status !== 'active') return;
   const workplaceId = document.querySelector('#admin-site-select').value;
   automaticRefreshRunning = true;
   try {
@@ -289,6 +317,8 @@ accountabilityForm.addEventListener('submit', async (event) => {
 
 async function refreshSiteIncidents(workplaceId) {
   const requestId = ++incidentRequest;
+  incidentStatusKnown = false;
+  renderIncidentDeclarationPanel();
   const previousIncident = incidentSelect.value;
   incidentList.replaceChildren();
   incidentSelect.replaceChildren();
@@ -296,6 +326,9 @@ async function refreshSiteIncidents(workplaceId) {
   void refreshIncidentRoster('', '');
   incidentRefresh.disabled = true;
   if (!workplaceId) {
+    activeSupabaseIncidentExists = false;
+    incidentStatusKnown = false;
+    renderIncidentDeclarationPanel();
     incidentStatus.textContent = 'Select an assigned workplace to view its recent incidents.';
     return;
   }
@@ -303,6 +336,9 @@ async function refreshSiteIncidents(workplaceId) {
   try {
     const incidents = await client.loadSiteIncidents(workplaceId);
     if (requestId !== incidentRequest) return;
+    activeSupabaseIncidentExists = incidents.some((incident) => incident.status === 'active');
+    incidentStatusKnown = true;
+    renderIncidentDeclarationPanel();
     incidentStatus.textContent = incidents.length ? 'Showing up to 10 recent incidents.' : 'No incidents recorded for this workplace.';
     for (const incident of incidents) {
       const item = document.createElement('li');
@@ -320,16 +356,187 @@ async function refreshSiteIncidents(workplaceId) {
     }
     if (incidents.length) {
       incidentSelect.disabled = false;
-      incidentSelect.value = incidents.find((incident) => incident.id === previousIncident)?.id
-        ?? incidents.find((incident) => incident.status === 'active')?.id
+      incidentSelect.value = incidents.find((incident) => incident.status === 'active')?.id
+        ?? incidents.find((incident) => incident.id === previousIncident)?.id
         ?? incidents[0].id;
+      renderIncidentEndControls();
       await refreshIncidentRoster(workplaceId, incidentSelect.value);
+    } else {
+      renderIncidentEndControls();
     }
   } catch (error) {
-    if (requestId === incidentRequest) incidentStatus.textContent = error instanceof Error ? error.message : 'Could not load incident status.';
+    if (requestId === incidentRequest) {
+      activeSupabaseIncidentExists = true;
+      incidentStatusKnown = false;
+      renderIncidentDeclarationPanel();
+      incidentStatus.textContent = error instanceof Error ? error.message : 'Could not load incident status.';
+      declareSiteIncidentStatus.textContent = 'Incident status could not be verified. Declaration is disabled until the list refreshes.';
+    }
   } finally {
     if (requestId === incidentRequest) incidentRefresh.disabled = false;
   }
+}
+
+endSiteIncidentButton.addEventListener('click', () => {
+  const selectedIncident = incidentSelect.selectedOptions[0];
+  if (!incidentStatusKnown || selectedIncident?.dataset.status !== 'active') return;
+  endIncidentForm.reset();
+  endIncidentStatus.textContent = '';
+  renderHazardClearanceField();
+  endIncidentDialog.showModal();
+});
+
+endIncidentOutcome.addEventListener('change', renderHazardClearanceField);
+function renderHazardClearanceField() {
+  const resolving = endIncidentOutcome.value === 'resolved';
+  const input = hazardClearanceField.querySelector('input');
+  hazardClearanceField.hidden = !resolving;
+  input.disabled = !resolving;
+  input.required = resolving;
+  if (!resolving) input.checked = false;
+}
+
+endIncidentCancel.addEventListener('click', () => endIncidentDialog.close());
+endIncidentDialog.addEventListener('cancel', (event) => {
+  if (endIncidentSubmit.disabled) event.preventDefault();
+});
+endIncidentForm.addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const siteId = document.querySelector('#admin-site-select').value;
+  const incidentId = incidentSelect.value;
+  const outcome = endIncidentOutcome.value;
+  const reason = document.querySelector('#end-incident-reason').value;
+  const hazardCleared = outcome === 'resolved' && hazardClearanceField.querySelector('input').checked;
+  if (!siteId || !incidentId || incidentSelect.selectedOptions[0]?.dataset.status !== 'active') return;
+  if (endIncidentSubmit.disabled) return;
+  endIncidentSubmit.disabled = true;
+  endIncidentCancel.disabled = true;
+  endIncidentStatus.textContent = outcome === 'resolved'
+    ? 'Checking accountability and recording hazard clearance…'
+    : 'Recording the abort decision…';
+  try {
+    const changed = await client.endWorkplaceIncident({
+      workplaceId: siteId, incidentId, outcome, reason, hazardCleared,
+    });
+    endIncidentDialog.close();
+    await refreshSiteIncidents(siteId);
+    endSiteIncidentStatus.textContent = changed
+      ? `Incident ${outcome}. End notices are queued for active phones; receipt is not confirmed.`
+      : 'The incident was already ended; its current status has been refreshed.';
+  } catch (error) {
+    endIncidentStatus.textContent = error instanceof Error ? error.message : 'Could not end the incident.';
+  } finally {
+    endIncidentSubmit.disabled = false;
+    endIncidentCancel.disabled = false;
+  }
+});
+
+declareSiteIncidentType.addEventListener('change', renderIncidentDeclarationPanel);
+
+declareSiteIncidentButton.addEventListener('click', () => {
+  const workplaceId = document.querySelector('#admin-site-select').value;
+  const site = managerContext?.sites.find((candidate) => candidate.id === workplaceId);
+  const policy = sitePolicies.find((candidate) => candidate.id === declareSiteIncidentType.value);
+  try {
+    if (!incidentStatusKnown) throw new Error('Refresh incident status before declaring.');
+    if (activeSupabaseIncidentExists) throw new Error('An active incident is already listed for this workplace.');
+    pendingDeclarationReview = createIncidentDeclarationReview(site, policy);
+    renderDeclarationReview(pendingDeclarationReview);
+    declarationStatus.textContent = '';
+    declarationDialog.showModal();
+  } catch (error) {
+    declareSiteIncidentStatus.textContent = error instanceof Error ? error.message : 'Select a published policy.';
+  }
+});
+
+declarationCancel.addEventListener('click', () => declarationDialog.close());
+declarationDialog.addEventListener('cancel', (event) => {
+  if (declarationConfirm.disabled) event.preventDefault();
+});
+declarationForm.addEventListener('submit', async (event) => {
+  event.preventDefault();
+  if (!pendingDeclarationReview || declarationConfirm.disabled) return;
+  const review = pendingDeclarationReview;
+  declarationConfirm.disabled = true;
+  declarationCancel.disabled = true;
+  declarationStatus.textContent = 'Creating the incident and queueing phone alerts…';
+  try {
+    await confirmIncidentDeclaration(review, (input) => client.declareWorkplaceIncident(input));
+    declarationDialog.close();
+    pendingDeclarationReview = null;
+    await refreshSiteIncidents(review.workplaceId);
+    declareSiteIncidentStatus.textContent = 'Incident created. Alerts are queued for active registered phones; provider acceptance or queueing does not confirm receipt.';
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'Incident declaration failed.';
+    if (/published policy changed after review/i.test(message)) {
+      try {
+        sitePolicies = await client.loadSitePolicies(review.workplaceId);
+        renderSitePolicy(review.workplaceId, sitePolicies);
+        renderIncidentDeclarationPanel();
+      } catch { /* Preserve the explicit stale-policy result if reloading also fails. */ }
+      declarationDialog.close();
+      pendingDeclarationReview = null;
+      declareSiteIncidentStatus.textContent = 'The policy changed after you reviewed it. The current published version has been reloaded; review it before declaring.';
+    } else {
+      declarationStatus.textContent = message;
+    }
+  } finally {
+    declarationConfirm.disabled = false;
+    declarationCancel.disabled = false;
+  }
+});
+
+function renderIncidentDeclarationPanel() {
+  const workplaceId = document.querySelector('#admin-site-select').value;
+  const selectedType = declareSiteIncidentType.value;
+  const policies = sitePolicies.filter((policy) => policy.publishedVersion?.id);
+  declareSiteIncidentType.replaceChildren();
+  for (const policy of policies) {
+    declareSiteIncidentType.add(new Option(`${policy.name} · version ${policy.publishedVersion.version}`, policy.id));
+  }
+  if (policies.some((policy) => policy.id === selectedType)) declareSiteIncidentType.value = selectedType;
+  const hasSite = Boolean(workplaceId && managerContext?.sites.some((site) => site.id === workplaceId));
+  declareSiteIncidentType.disabled = !hasSite || policies.length === 0;
+  declareSiteIncidentButton.disabled = !hasSite || policies.length === 0 || !incidentStatusKnown || activeSupabaseIncidentExists;
+  if (!hasSite) declareSiteIncidentStatus.textContent = 'Choose an assigned workplace to declare an incident.';
+  else if (!incidentStatusKnown) declareSiteIncidentStatus.textContent = 'Checking the workplace incident status. Declaration is available after this check completes.';
+  else if (activeSupabaseIncidentExists) declareSiteIncidentStatus.textContent = 'A Supabase incident is active. Resolve it before another declaration.';
+  else if (!policies.length) declareSiteIncidentStatus.textContent = 'No published incident procedure is available for this workplace.';
+  else declareSiteIncidentStatus.textContent = 'Declaration uses the selected published procedure version and creates an auditable site incident.';
+  renderIncidentEndControls();
+}
+
+function renderIncidentEndControls() {
+  const workplaceId = document.querySelector('#admin-site-select').value;
+  const selectedIncident = incidentSelect.selectedOptions[0];
+  const hasSite = Boolean(workplaceId && managerContext?.sites.some((site) => site.id === workplaceId));
+  const isActive = selectedIncident?.dataset.status === 'active';
+  endSiteIncidentButton.disabled = !hasSite || !incidentStatusKnown || !isActive;
+  if (!hasSite) endSiteIncidentStatus.textContent = 'Choose an assigned workplace to manage its active incident.';
+  else if (!incidentStatusKnown) endSiteIncidentStatus.textContent = 'Checking workplace incident status…';
+  else if (!isActive) endSiteIncidentStatus.textContent = 'Select an active Supabase incident to resolve it or abort a mistaken declaration.';
+  else endSiteIncidentStatus.textContent = 'Resolution requires a recorded outcome for every roster member and an explicit hazard-clear decision.';
+}
+
+function renderDeclarationReview(review) {
+  declarationReview.replaceChildren();
+  const heading = document.createElement('h4');
+  heading.textContent = `${review.workplaceName} · ${review.incidentTypeName} · version ${review.version}`;
+  const instructionsLabel = document.createElement('strong');
+  instructionsLabel.textContent = 'Employee instructions';
+  const instructions = document.createElement('p');
+  instructions.textContent = review.instructions;
+  const assemblyLabel = document.createElement('strong');
+  assemblyLabel.textContent = 'Assembly point configuration';
+  const assemblyList = document.createElement('ul');
+  for (const point of review.assemblyPoints) {
+    const item = document.createElement('li');
+    item.textContent = `${point.name} · ${point.radiusMeters} m radius · ${point.latitude}, ${point.longitude}`;
+    assemblyList.append(item);
+  }
+  const published = document.createElement('small');
+  published.textContent = `Published ${formatEnrollmentTime(review.publishedAt)} · this exact version will be recorded with the incident.`;
+  declarationReview.append(heading, instructionsLabel, instructions, assemblyLabel, assemblyList, published);
 }
 
 async function refreshIncidentRoster(workplaceId, incidentId, { background = false } = {}) {
@@ -357,7 +564,7 @@ async function refreshIncidentRoster(workplaceId, incidentId, { background = fal
       client.loadIncidentPhoneDeliveries(workplaceId, incidentId),
       client.loadIncidentAuditHistory(workplaceId, incidentId),
     ]);
-    if (requestId !== incidentRosterRequest || (background && (accountabilityDialog.open || accountabilitySave.disabled))) return;
+    if (requestId !== incidentRosterRequest || (background && (accountabilityDialog.open || accountabilitySave.disabled || endIncidentDialog.open || endIncidentSubmit.disabled))) return;
     if (auditResult.status === 'fulfilled') {
       renderIncidentAudit(auditResult.value);
     } else {

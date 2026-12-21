@@ -50,7 +50,8 @@ select public.publish_workplace_policy('e8000000-0000-4000-8000-000000000001',
   'Evacuate to the north assembly point.',
   '[{"name":"North assembly","latitude":51.5,"longitude":-0.1,"radiusMeters":25}]'::jsonb);
 insert into pg_temp.lifecycle_incidents (id)
-select public.declare_workplace_incident('e6000000-0000-4000-8000-000000000001', 'e8000000-0000-4000-8000-000000000001');
+select public.declare_workplace_incident('e6000000-0000-4000-8000-000000000001', 'e8000000-0000-4000-8000-000000000001',
+  (select id from public.incident_protocol_versions where incident_type_id = 'e8000000-0000-4000-8000-000000000001' order by version desc limit 1));
 reset role;
 update public.push_deliveries set state = 'sending', lease_expires_at = now() + interval '2 minutes'
 where incident_id = (select id from pg_temp.lifecycle_incidents)
@@ -136,7 +137,8 @@ reset role;
 select set_config('request.jwt.claim.sub', 'e4000000-0000-4000-8000-000000000001', true);
 set local role authenticated;
 insert into pg_temp.aborted_incident (id)
-select public.declare_workplace_incident('e6000000-0000-4000-8000-000000000001', 'e8000000-0000-4000-8000-000000000001');
+select public.declare_workplace_incident('e6000000-0000-4000-8000-000000000001', 'e8000000-0000-4000-8000-000000000001',
+  (select id from public.incident_protocol_versions where incident_type_id = 'e8000000-0000-4000-8000-000000000001' order by version desc limit 1));
 select is(public.end_workplace_incident((select id from pg_temp.aborted_incident), 'aborted', 'Mistaken alarm', false), true,
   'assigned site admin can abort a mistaken incident without safety clearance');
 reset role;

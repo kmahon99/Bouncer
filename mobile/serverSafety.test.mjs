@@ -63,6 +63,12 @@ test('local incident service records only accepted employee safe reports and exp
   assert.match(adminPage, /Declare a local demo incident/);
   assert.match(adminPage, /Local demo employee manifest/);
   assert.match(adminPage, /Supabase incidents/);
+  assert.match(adminPage, /Declare a Supabase incident/);
+  assert.match(adminPage, /Review incident declaration/);
+  assert.match(adminPage, /Resolve or abort incident/);
+  assert.match(adminPage, /I have assessed the hazard and confirm it is clear/);
+  assert.match(adminPage, /This prototype does not lock or release Windows workstations/);
+  assert.match(adminPage, /local demo controls below remain separate/);
   assert.match(adminPage, /Refresh incident status/);
   assert.match(adminPage, /Active rosters refresh automatically every 10 seconds/);
   assert.match(adminPage, /aria-label="Supabase incident roster"/);
@@ -81,6 +87,9 @@ test('local incident service records only accepted employee safe reports and exp
   const manifestActions = await fetch(`${serverUrl}/manifestActions.mjs`);
   assert.equal(manifestActions.status, 200);
   assert.match(manifestActions.headers.get('content-type'), /javascript/);
+  const incidentDeclaration = await fetch(`${serverUrl}/incidentDeclaration.mjs`);
+  assert.equal(incidentDeclaration.status, 200);
+  assert.match(incidentDeclaration.headers.get('content-type'), /javascript/);
 
   const employeeDevice = 'ExponentPushToken[employee-one]';
   const registerResponse = await fetch(`${serverUrl}/api/devices/register`, {

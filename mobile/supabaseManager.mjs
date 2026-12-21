@@ -274,6 +274,38 @@ export function createSupabaseManagerClient({ url, publicKey, fetchImpl = fetch,
       return result;
     },
 
+    async endWorkplaceIncident({ workplaceId, incidentId, outcome, reason, hazardCleared = false }) {
+      if (!session) throw new Error('Please sign in to continue.');
+      if (!authorizedSites?.some((site) => site.id === workplaceId)) {
+        throw new Error('This workplace is not assigned to your administrator account.');
+      }
+      if (!incidentId || !['resolved', 'aborted'].includes(outcome)) {
+        throw new Error('Choose an incident and a valid terminal state (resolved or aborted).');
+      }
+      const trimmedReason = typeof reason === 'string' ? reason.trim() : '';
+      if (trimmedReason.length < 5 || trimmedReason.length > 500) {
+        throw new Error('Enter a resolution reason of 5 to 500 characters.');
+      }
+      if (outcome === 'resolved' && hazardCleared !== true) {
+        throw new Error('Explicit hazard clearance is required to resolve an incident.');
+      }
+      if (outcome === 'aborted' && hazardCleared !== false) {
+        throw new Error('An aborted incident must not be recorded as hazard-cleared resolution.');
+      }
+      const result = await request('/rest/v1/rpc/end_workplace_incident', {
+        method: 'POST',
+        authenticated: true,
+        body: {
+          p_incident_id: incidentId,
+          p_outcome: outcome,
+          p_reason: trimmedReason,
+          p_hazard_cleared: hazardCleared,
+        },
+      });
+      if (typeof result !== 'boolean') throw new Error('The server could not confirm the incident end state.');
+      return result;
+    },
+
     async loadSiteEmployees(workplaceId) {
       if (!session) throw new Error('Please sign in to continue.');
       if (!Array.isArray(authorizedSites)) throw new Error('Load your assigned sites before viewing a roster.');
@@ -487,7 +519,7 @@ export function createSupabaseManagerClient({ url, publicKey, fetchImpl = fetch,
       return result;
     },
 
-    async declareWorkplaceIncident({ workplaceId, incidentTypeId }) {
+    async declareWorkplaceIncident({ workplaceId, incidentTypeId, policyVersionId }) {
       if (!session) throw new Error('Please sign in to continue.');
       if (!Array.isArray(authorizedSites)) throw new Error('Load your assigned sites before declaring an incident.');
       const site = authorizedSites.find((item) => item.id === workplaceId);
@@ -495,11 +527,18 @@ export function createSupabaseManagerClient({ url, publicKey, fetchImpl = fetch,
       if (typeof incidentTypeId !== 'string' || !incidentTypeId) {
         throw new Error('Choose a published incident policy before declaring an incident.');
       }
+      if (typeof policyVersionId !== 'string' || !policyVersionId) {
+        throw new Error('Review and confirm a published policy version before declaring an incident.');
+      }
 
       const result = await request('/rest/v1/rpc/declare_workplace_incident', {
         method: 'POST',
         authenticated: true,
-        body: { p_workplace_id: workplaceId, p_incident_type_id: incidentTypeId },
+        body: {
+          p_workplace_id: workplaceId,
+          p_incident_type_id: incidentTypeId,
+          p_expected_protocol_version_id: policyVersionId,
+        },
       });
       if (typeof result !== 'string' || !result) throw new Error('Incident declaration did not return an incident ID.');
       return result;

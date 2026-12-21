@@ -46,6 +46,10 @@ const server = createServer(async (request, response) => {
       return response.writeHead(200, { 'Content-Type': 'text/javascript; charset=utf-8', 'Cache-Control': 'no-store' })
         .end(await readFile(new URL('./manifestActions.mjs', import.meta.url)));
     }
+    if (request.method === 'GET' && url.pathname === '/incidentDeclaration.mjs') {
+      return response.writeHead(200, { 'Content-Type': 'text/javascript; charset=utf-8', 'Cache-Control': 'no-store' })
+        .end(await readFile(new URL('./incidentDeclaration.mjs', import.meta.url)));
+    }
     if (request.method === 'GET' && url.pathname === '/api/admin/config') {
       const config = getSupabasePublicConfig();
       return json(response, 200, config);

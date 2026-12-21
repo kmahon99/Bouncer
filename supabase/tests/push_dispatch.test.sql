@@ -49,7 +49,8 @@ select public.publish_workplace_policy(
 );
 insert into pg_temp.test_incident_ids (id)
 select public.declare_workplace_incident(
-  'd6000000-0000-4000-8000-000000000001', 'd8000000-0000-4000-8000-000000000001'
+  'd6000000-0000-4000-8000-000000000001', 'd8000000-0000-4000-8000-000000000001',
+  (select id from public.incident_protocol_versions where incident_type_id = 'd8000000-0000-4000-8000-000000000001' order by version desc limit 1)
 );
 reset role;
 
@@ -166,7 +167,8 @@ delete from pg_temp.test_incident_ids;
 set local role authenticated;
 insert into pg_temp.test_incident_ids (id)
 select public.declare_workplace_incident(
-  'd6000000-0000-4000-8000-000000000001', 'd8000000-0000-4000-8000-000000000001'
+  'd6000000-0000-4000-8000-000000000001', 'd8000000-0000-4000-8000-000000000001',
+  (select id from public.incident_protocol_versions where incident_type_id = 'd8000000-0000-4000-8000-000000000001' order by version desc limit 1)
 );
 reset role;
 set local role service_role;
