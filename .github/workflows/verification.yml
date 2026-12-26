@@ -51,13 +51,10 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - uses: supabase/setup-cli@v1
-        with:
-          version: latest
       - name: Apply migrations to the local CI database
-        run: supabase db start
+        run: npx --yes supabase@3.8.0 db start
       - name: Run pgTAP suites
-        run: supabase test db
+        run: npx --yes supabase@3.8.0 test db
 
   windows:
     name: Windows agent and control service
