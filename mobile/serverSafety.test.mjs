@@ -65,6 +65,7 @@ test('local incident service records only accepted employee safe reports and exp
   assert.match(adminPage, /Supabase incidents/);
   assert.match(adminPage, /Declare a Supabase incident/);
   assert.match(adminPage, /Review incident declaration/);
+  assert.match(adminPage, /id="policy-use-current-location" type="button"/);
   assert.match(adminPage, /Resolve or abort incident/);
   assert.match(adminPage, /I have assessed the hazard and confirm it is clear/);
   assert.match(adminPage, /This prototype does not lock or release Windows workstations/);
@@ -82,6 +83,7 @@ test('local incident service records only accepted employee safe reports and exp
   const authScript = await fetch(`${serverUrl}/admin-auth.mjs`);
   assert.equal(authScript.status, 200);
   assert.match(authScript.headers.get('content-type'), /javascript/);
+  assert.match(await authScript.text(), /geolocation\.getCurrentPosition/);
   const authClient = await fetch(`${serverUrl}/supabaseManager.mjs`);
   assert.equal(authClient.status, 200);
   const manifestActions = await fetch(`${serverUrl}/manifestActions.mjs`);

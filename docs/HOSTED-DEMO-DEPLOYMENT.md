@@ -1,0 +1,33 @@
+# Hosted Bouncer demo
+
+Use a dedicated Supabase project and synthetic Demo Office accounts. The Android app connects directly to the hosted project, and the Render worker polls the project's push outbox. This deployment is for rehearsing the fire drill workflow.
+
+## Supabase
+
+1. Create or select the dedicated demo project in the Supabase dashboard. Record its project ref and use its HTTPS URL. Disable public sign-up in the project's Auth settings and create synthetic users through the dashboard.
+2. Authenticate the Supabase CLI and link the checkout to the demo project. From the repository root, preview the migrations before applying them. The commands below use the current CLI's explicit remote target.
+
+   ```powershell
+   npx.cmd --yes supabase@latest link --project-ref '<demo-project-ref>'
+   npx.cmd --yes supabase@latest db push --remote --dry-run --include-seed
+   npx.cmd --yes supabase@latest db push --remote --include-seed
+   ```
+
+3. In the demo database, assign the synthetic manager to Demo Office and grant a designated synthetic policy owner for publication. Link the synthetic employee Auth user to the seeded employee and its employee membership. Follow the [synthetic account setup guide](../mobile/PUSH-TESTING.md) using the hosted demo dashboard. Publish a fire drill policy with synthetic assembly information.
+4. If testing Windows display-only, deploy the `workstation-check-in` Edge Function with JWT verification disabled for that function. It authenticates the workstation credential in the handler. The Android demo uses database RPCs and the push worker calls the outbox directly.
+
+## Render worker
+
+Import the repository's [Render Blueprint](../render.yaml) after the demo changes are available on the branch Render will deploy. The blueprint proposes a paid Starter background worker in Frankfurt and uses manual deploys. Review the plan and region when creating the service.
+
+Set `SUPABASE_URL` to the hosted demo project's HTTPS URL, `SUPABASE_SERVICE_ROLE_KEY` to its legacy service-role JWT, and `EXPO_ACCESS_TOKEN` to the Expo token for dispatch. Enter these values only in the worker's environment. The current worker sends the service-role JWT as a bearer token.
+
+Verify that the worker starts and that the Render logs show successful claim batches after a synthetic declaration. Check actual receipt on Android separately from provider acceptance.
+
+## Render static admin portal
+
+Create a Static Site using the same repository. Set the build command to `node mobile/buildAdmin.mjs` and the publish directory to `mobile/dist/admin`. Provide the demo project's HTTPS URL as `SUPABASE_URL` and its publishable key as `SUPABASE_PUBLISHABLE_KEY`. The browser receives those two public values through `admin-config.json`. The build packages the authenticated editor, roster, and audit without the local synthetic controls or local dev server.
+
+## Signed Android APK
+
+Set the hosted project URL and publishable key in the EAS preview environment, then build the internal APK using the `demo` profile in [the Android test guide](../mobile/PUSH-TESTING.md#hosted-android-demo). From a separate network, install the APK and sign in with synthetic credentials. Use Android to declare, acknowledge, record accountability, and resolve. For a second drill, wait for a follow-up before acknowledging and verify that subsequent follow-ups stop. Check the audit trail and confirm that the app clears a drill on foreground even when it misses an end notice.

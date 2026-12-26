@@ -6,6 +6,14 @@ This is the ordered, living backlog for the initial regular-office evacuation pr
 
 Long-term, Bouncer combines company access and on-site accountability with incident response. The initial MVP is incident management for regular offices: fire evacuation only, an Android employee/admin app, and a Windows company-device agent. Physical door credentialing/unlock is deferred. An authorized office manager can declare an evacuation for a site, see what the system knows about employees and their devices, prompt and account for employees, use incident-scoped location as one imperfect signal, handle people who cannot be reached, and record a defensible resolution. The system must show uncertainty and must not imply that a command was delivered or a person is safe without evidence.
 
+## MVP user experience
+
+Use the current interface to validate the end-to-end workflow. Plan a substantial customer-facing layout and UX redesign toward the end of the MVP, once the core flows are established and before handing the standalone demo to prospective customers. Preserve the agreed split between live incident work on Android and configuration and audit review in the web portal. The redesign should retain clear safety instructions, accessible controls, and visible delivery and accountability uncertainty.
+
+Finish the local incident rehearsal, BOU-040 and authenticated **Report safe**, hosted-safe portal packaging and repeatable synthetic setup, and the UX pass before turning on paid demo services. Use the hosted deployment to verify installation and the end-to-end drill across networks.
+
+Local verification found a Demo Office drill on policy version 8 with one employee acknowledgement and one accepted **Report safe** outcome. The operator confirmed the same-phone rehearsal and reusable setup. The static portal build separates the authenticated UI from the local synthetic controls. See [hosted demo deployment](HOSTED-DEMO-DEPLOYMENT.md#render-static-admin-portal).
+
 ## Milestone M0 — Product and technical foundation
 
 ### BOU-001 — Define the office evacuation journey
@@ -122,13 +130,15 @@ Long-term, Bouncer combines company access and on-site accountability with incid
   - The architecture separates domain rules from transport, persistence, and UI/platform code sufficiently to test rules deterministically.
 
 ### BOU-004 — Establish automated test and CI baseline
-- Status: Proposed
+- Status: In progress
 - Priority: P0
 - Dependencies: BOU-003
 - Acceptance criteria:
   - CI restores and builds the solution and runs unit and integration test projects on supported agents.
   - A deliberately failing sample test is shown to fail before its implementation and pass afterward during setup evidence.
   - Test reports are visible in CI and failures block the relevant integration branch.
+
+- The [Verification workflow](../.github/workflows/verification.yml) defines Android and portal, Supabase pgTAP, and Windows checks with synthetic configuration. The local Node rehearsal command runs the database and mobile suites without a deployment. The first hosted workflow run and required checks on the integration branch remain pending. Resolve the supported .NET lifecycle in BOU-003.
   - No live secrets, real employee data, GPS, or production tenant is needed to run the suite.
 
 ## Milestone M1 — Secure organization and site model
@@ -309,14 +319,18 @@ Long-term, Bouncer combines company access and on-site accountability with incid
 - Priority: P0
 - Dependencies: BOU-011, BOU-030
 - Acceptance criteria:
+  - An authorized site manager can open the installed Android app and declare from a valid session after reviewing the site and current published procedure. This is required for the standalone demo.
   - An authorized site manager sees a clear confirmation of site and procedure before declaration.
   - Declaration creates an incident record and snapshots its relevant site/procedure configuration.
   - Unauthorized, duplicate, and invalid requests do not broadcast or mutate incident state.
   - Audit records identify actor, site, time, and incident.
 - Progress (2026-12-15): `/admin` now exposes Supabase declaration separately from the local synthetic demo. An assigned site admin selects a published procedure, reviews the workplace, exact version, employee instructions, and every assembly-area configuration, then explicitly confirms. The authenticated client submits the reviewed version ID; a new database migration rejects declaration if that version is no longer current, avoiding a silent change between review and confirmation. The database still enforces site authorization, duplicate-active rejection, immutable procedure snapshot, roster creation, audit append, and transactional alert queueing. The page supports reason-required abort and resolution with explicit hazard clearance; the backend blocks resolution until every roster member has an accountable outcome. Queueing does not mean push delivery or employee receipt, and Windows restriction is not connected. Keep this flow to synthetic local testing until delivery, location, recovery, and operational safeguards are validated.
 
+- Android implementation: **Incident management** uses a separate in-memory manager session, shows assigned workplaces, and confirms the exact published procedure through the same declaration RPC as the portal. The user confirmed mobile declaration on the test phone. The manager session stays available when that phone opens employee incident instructions. The panel offers roster refresh, reason-required manual outcomes, and guarded resolve or abort via the existing RPCs. The combined employee and manager flow still needs a device retest.
+
 ### BOU-032 — Deliver scoped incident commands to agents
 - Status: In progress
+- MVP reminder decision: the authenticated worker's initial alert and up to two follow-ups are sufficient. Acknowledgement suppresses later follow-ups across the employee's phones, and terminal incident state stops further incident alerts. Automated texts and calls are future discovery. Operator confirmed the follow-up drill on the Galaxy.
 - Priority: P0
 - Dependencies: BOU-012, BOU-030, BOU-031
 - Acceptance criteria:
@@ -371,7 +385,8 @@ Long-term, Bouncer combines company access and on-site accountability with incid
 ## Milestone M4 — Incident-scoped location and resolution
 
 ### BOU-040 — Define location privacy and retention behavior
-- Status: Proposed
+- Status: In progress
+- Product direction agreed for the synthetic MVP in the [Report safe privacy design](REPORT-SAFE-PRIVACY.md). Hosted logging and retention validation remain prerequisites for real employee location.
 - Priority: P0
 - Dependencies: BOU-002
 - Acceptance criteria:

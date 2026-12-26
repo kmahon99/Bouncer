@@ -1,6 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { canManagerMarkSafe, filterIncidentRoster } from './manifestActions.mjs';
+import { canManagerMarkSafe, canManagerRecordException, filterIncidentRoster, groupIncidentRoster } from './manifestActions.mjs';
+
+test('roster groups keep follow-up separate from acknowledgement and recorded outcomes', () => {
+  const safe = { accountabilityStatus: 'employee_reported_safe', responseStatus: 'unacknowledged' };
+  const unresolved = { accountabilityStatus: 'unconfirmed', responseStatus: 'acknowledged' };
+  const exception = { accountabilityStatus: 'manager_exception', responseStatus: 'unacknowledged' };
+  assert.deepEqual(groupIncidentRoster([safe, unresolved, exception]), {
+    followUp: [unresolved], recorded: [safe, exception], acknowledgedCount: 1,
+  });
+});
 
 test('roster follow-up and acknowledgement filters use their own facts and keep exceptions visible by default', () => {
   const rows = [
@@ -26,4 +35,18 @@ test('manager mark-safe action is unavailable after a manager marks safe', () =>
 test('manager mark-safe action remains available when no safe outcome is recorded', () => {
   assert.equal(canManagerMarkSafe({ safetyReport: { status: 'not_confirmed' } }), true);
   assert.equal(canManagerMarkSafe({}), true);
+});
+
+test('authenticated roster hides Mark safe only when a safe outcome is already recorded', () => {
+  assert.equal(canManagerMarkSafe({ accountabilityStatus: 'manager_marked_safe' }), false);
+  assert.equal(canManagerMarkSafe({ accountabilityStatus: 'employee_reported_safe' }), false);
+  assert.equal(canManagerMarkSafe({ accountabilityStatus: 'unconfirmed' }), true);
+  assert.equal(canManagerMarkSafe({ accountabilityStatus: 'manager_exception' }), true);
+});
+
+test('a recorded accountability outcome removes the exception action', () => {
+  for (const accountabilityStatus of ['employee_reported_safe', 'manager_marked_safe', 'manager_exception']) {
+    assert.equal(canManagerRecordException({ accountabilityStatus }), false);
+  }
+  assert.equal(canManagerRecordException({ accountabilityStatus: 'unconfirmed' }), true);
 });

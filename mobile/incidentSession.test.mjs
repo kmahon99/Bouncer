@@ -1,6 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createIncidentSessionStore, getActiveIncident, loadActiveIncidentForSession, postIncidentAcknowledgement } from './incidentSession.mjs';
+import { createIncidentSessionStore, getActiveIncident, loadActiveIncidentForSession, postIncidentAcknowledgement, withIncidentCheckDeadline } from './incidentSession.mjs';
+
+test('incident startup checks can recover from a request that never finishes', async () => {
+  await assert.rejects(withIncidentCheckDeadline(new Promise(() => {}), 5), /did not respond in time/);
+  assert.equal(await withIncidentCheckDeadline(Promise.resolve('available')), 'available');
+  await assert.rejects(withIncidentCheckDeadline(Promise.reject(new Error('offline'))), /offline/);
+});
 
 test('a newly signed-in employee can recover an active registered-device demo incident', async () => {
   const demo = { ok: true, incident: { id: 'demo-drill' }, acknowledgedAt: '2026-12-11T09:00:00Z' };

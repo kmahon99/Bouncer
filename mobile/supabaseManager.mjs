@@ -1,7 +1,8 @@
 const REFRESH_EARLY_MS = 60_000;
+const MANAGER_SESSION_KEY = 'bouncer.manager-session.v1';
 export const WORKSTATION_CHECK_IN_STALE_MINUTES = 3;
 const INCIDENT_AUDIT_EVENTS = [
-  'incident_declared', 'employee_acknowledged', 'manager_accountability_recorded',
+  'incident_declared', 'employee_acknowledged', 'employee_reported_safe', 'manager_accountability_recorded',
   'incident_resolved', 'incident_aborted',
   'notification_queued', 'notification_provider_accepted', 'notification_provider_failed',
   'notification_provider_unknown', 'notification_stopped',
@@ -13,7 +14,12 @@ export function getWorkstationCheckInFreshness(checkedInAt, asOf) {
   return age >= WORKSTATION_CHECK_IN_STALE_MINUTES * 60_000 ? 'stale' : 'recent';
 }
 
-export function createSupabaseManagerClient({ url, publicKey, fetchImpl = fetch, now = Date.now }) {
+/**
+ * @param {{url: string, publicKey: string, fetchImpl?: typeof fetch, now?: () => number,
+ * sessionStore?: {getItemAsync: (key: string) => Promise<string | null>,
+ * setItemAsync: (key: string, value: string) => Promise<void>, deleteItemAsync: (key: string) => Promise<void>}}} config
+ */
+export function createSupabaseManagerClient({ url, publicKey, fetchImpl = fetch, now = Date.now, sessionStore }) {
   const baseUrl = String(url ?? '').replace(/\/+$/, '');
   if (!baseUrl || !isPublicKey(publicKey)) {
     throw new Error('Configure a Supabase project URL and a publishable or anon key. Never use a secret or service-role key in the browser.');
@@ -22,6 +28,17 @@ export function createSupabaseManagerClient({ url, publicKey, fetchImpl = fetch,
   let session = null;
   let authorizedSites = null;
   let managerIdentity = null;
+
+  async function clearSession() {
+    session = null;
+    authorizedSites = null;
+    managerIdentity = null;
+    await sessionStore?.deleteItemAsync(MANAGER_SESSION_KEY);
+  }
+
+  async function saveSession() {
+    await sessionStore?.setItemAsync(MANAGER_SESSION_KEY, JSON.stringify({ baseUrl, session }));
+  }
 
   async function request(path, { method = 'GET', body, authenticated = false } = {}) {
     const headers = { apikey: publicKey, Accept: 'application/json' };
@@ -38,10 +55,8 @@ export function createSupabaseManagerClient({ url, publicKey, fetchImpl = fetch,
     });
     const payload = await response.json().catch(() => null);
     if (!response.ok) {
-      if (response.status === 401) {
-        session = null;
-        authorizedSites = null;
-        managerIdentity = null;
+      if (response.status === 401 || (path.includes('grant_type=refresh_token') && response.status === 400)) {
+        await clearSession();
       }
       const message = typeof payload?.msg === 'string' ? payload.msg
         : typeof payload?.message === 'string' ? payload.message
@@ -60,6 +75,7 @@ export function createSupabaseManagerClient({ url, publicKey, fetchImpl = fetch,
       method: 'POST', body: { refresh_token: previous.refreshToken },
     });
     session = normalizeSession(refreshed, now);
+    await saveSession();
   }
 
   async function loadIncidentRows(workplaceId, incidentId, table, columns, order, filters = {}) {
@@ -89,10 +105,29 @@ export function createSupabaseManagerClient({ url, publicKey, fetchImpl = fetch,
   }
 
   return {
+    async restoreSession() {
+      const saved = await sessionStore?.getItemAsync(MANAGER_SESSION_KEY);
+      if (!saved) return false;
+      let parsed;
+      try {
+        parsed = JSON.parse(saved);
+      } catch {
+        await clearSession();
+        return false;
+      }
+      if (parsed?.baseUrl !== baseUrl) return false;
+      const candidate = parsed.session;
+      if (!candidate?.accessToken || !candidate?.refreshToken || !Number.isFinite(candidate.expiresAt)) {
+        await clearSession();
+        return false;
+      }
+      session = candidate;
+      await ensureFreshSession();
+      return true;
+    },
+
     async signIn({ email, password }) {
-      session = null;
-      authorizedSites = null;
-      managerIdentity = null;
+      await clearSession();
       if (typeof email !== 'string' || !email.trim() || typeof password !== 'string' || !password) {
         throw new Error('Enter your work email and password.');
       }
@@ -100,6 +135,7 @@ export function createSupabaseManagerClient({ url, publicKey, fetchImpl = fetch,
         method: 'POST', body: { email: email.trim().toLowerCase(), password },
       });
       session = normalizeSession(result, now);
+      await saveSession();
       return { email: result.user?.email ?? email.trim().toLowerCase() };
     },
 
@@ -114,7 +150,10 @@ export function createSupabaseManagerClient({ url, publicKey, fetchImpl = fetch,
       });
       const memberships = await request(`/rest/v1/customer_memberships?${membershipQuery}`, { authenticated: true });
       const adminMemberships = (Array.isArray(memberships) ? memberships : []).filter((item) => item.role === 'admin');
-      if (adminMemberships.length === 0) throw new Error('This account does not have administrator access.');
+      if (adminMemberships.length === 0) {
+        await clearSession();
+        throw new Error('This account does not have administrator access.');
+      }
 
       const assignmentQuery = new URLSearchParams({
         select: 'customer_id,workplace_id,assigned_at',
@@ -214,7 +253,7 @@ export function createSupabaseManagerClient({ url, publicKey, fetchImpl = fetch,
       const identity = managerIdentity;
       const [rows, deliveries] = await Promise.all([
         loadIncidentRows(workplaceId, incidentId, 'incident_events',
-          'event_type,actor_user_id,occurred_at,employees(full_name),details->>old_state,details->>new_state,details->>reason,details->>delivery_id,details->>notification_kind',
+          'event_type,actor_user_id,occurred_at,employees(full_name),details->>old_state,details->>new_state,details->>reason,details->>delivery_id,details->>notification_kind,details->>captured_at,details->>accuracy_meters,details->>assembly_area_index,details->>validation_rule,details->>result',
           'occurred_at.desc,id.desc', { event_type: `in.(${INCIDENT_AUDIT_EVENTS.join(',')})` }),
         loadIncidentRows(workplaceId, incidentId, 'push_deliveries',
           'id,notification_kind,attempt_number,created_at,employees(full_name)',
@@ -226,7 +265,7 @@ export function createSupabaseManagerClient({ url, publicKey, fetchImpl = fetch,
         const employeeName = row.employees?.full_name ?? null;
         const actor = row.actor_user_id
           ? (row.actor_user_id === identity?.id && identity.email) ||
-            (row.event_type === 'employee_acknowledged' && employeeName) || `Account ${row.actor_user_id}`
+            (['employee_acknowledged', 'employee_reported_safe'].includes(row.event_type) && employeeName) || `Account ${row.actor_user_id}`
           : null;
         const event = {
           type: row.event_type,
@@ -241,6 +280,15 @@ export function createSupabaseManagerClient({ url, publicKey, fetchImpl = fetch,
           const delivery = deliveryById.get(row.delivery_id);
           event.notificationKind = delivery?.notification_kind ?? row.notification_kind ?? null;
           event.attempt = delivery?.attempt_number ?? null;
+        }
+        if (row.event_type === 'employee_reported_safe') {
+          event.evidence = {
+            capturedAt: row.captured_at ?? null,
+            accuracyMeters: row.accuracy_meters ?? null,
+            assemblyAreaIndex: row.assembly_area_index ?? null,
+            validationRule: row.validation_rule ?? null,
+            result: row.result ?? null,
+          };
         }
         return event;
       });
@@ -546,12 +594,10 @@ export function createSupabaseManagerClient({ url, publicKey, fetchImpl = fetch,
 
     async signOut() {
       const oldSession = session;
-      session = null;
-      authorizedSites = null;
-      managerIdentity = null;
+      await clearSession();
       if (oldSession) {
         try {
-          await fetchImpl(`${baseUrl}/auth/v1/logout`, {
+          await fetchImpl(`${baseUrl}/auth/v1/logout?scope=local`, {
             method: 'POST',
             headers: { apikey: publicKey, Authorization: `Bearer ${oldSession.accessToken}` },
           });

@@ -1,6 +1,6 @@
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(21);
+select plan(39);
 create temporary table test_incident_ids (id uuid);
 grant select, insert on pg_temp.test_incident_ids to authenticated;
 
@@ -129,6 +129,11 @@ set local role authenticated;
 select is(public.get_my_active_incidents() -> 0 ->> 'protocol',
   'Use the east exit and meet at the courtyard.',
   'employee can retrieve the active incident policy for their own roster entry');
+select is(public.get_my_active_incidents() -> 0 ->> 'policyVersion', '1',
+  'employee sees the version saved at declaration after a later publication');
+select is(public.report_my_incident_safe((select id from pg_temp.test_incident_ids),
+  'c9000000-0000-4000-8000-000000000001', 51.5, -0.1, 5, now()) ->> 'status',
+  'acknowledgement_required', 'Report safe requires an employee acknowledgement');
 select isnt(public.acknowledge_my_incident((select id from pg_temp.test_incident_ids),
   'c9000000-0000-4000-8000-000000000001'), null,
   'employee can acknowledge without location data');
@@ -137,6 +142,41 @@ select is((select response_status from public.incident_roster r
   join public.incidents i on i.id = r.incident_id
   where i.workplace_id = 'c6000000-0000-4000-8000-000000000001'),
   'acknowledged', 'acknowledgement updates the employee response state');
+set local role authenticated;
+select is(public.report_my_incident_safe((select id from pg_temp.test_incident_ids),
+  'c9000000-0000-4000-8000-000000000001', 51.5, -0.1, 5, now() - interval '16 seconds') ->> 'status',
+  'location_stale', 'a stale fix cannot record safety');
+select is(public.report_my_incident_safe((select id from pg_temp.test_incident_ids),
+  'c9000000-0000-4000-8000-000000000001', 51.5, -0.1, 'NaN', now()) ->> 'status',
+  'location_uncertain', 'non-finite accuracy cannot record safety');
+select is(public.report_my_incident_safe((select id from pg_temp.test_incident_ids),
+  'c9000000-0000-4000-8000-000000000001', 51.5, -0.1, 100, now()) ->> 'status',
+  'outside_or_uncertain', 'accuracy bounds must fit inside the assembly area');
+select is(public.report_my_incident_safe((select id from pg_temp.test_incident_ids),
+  'c9000000-0000-4000-8000-000000000001', 51.51, -0.11, 5, now()) ->> 'status',
+  'outside_or_uncertain', 'a newly published assembly area does not replace the incident snapshot');
+select throws_ok($$select public.report_my_incident_safe((select id from pg_temp.test_incident_ids),
+  'c9000000-0000-4000-8000-000000000003', 51.5, -0.1, 5, now())$$,
+  '42501', 'This phone is not registered to the incident employee.', 'another employee phone cannot report safety');
+select is(public.report_my_incident_safe((select id from pg_temp.test_incident_ids),
+  'c9000000-0000-4000-8000-000000000001', 51.50001, -0.10001, 5, now()) ->> 'status',
+  'accepted', 'an acknowledged employee can report safe inside the saved assembly area');
+select is(public.report_my_incident_safe((select id from pg_temp.test_incident_ids),
+  'c9000000-0000-4000-8000-000000000001', 51.50001, -0.10001, 5, now()) ->> 'status',
+  'already_reported', 'repeating an accepted report is idempotent');
+select ok((public.get_my_active_incidents() -> 0 ->> 'employeeReportedSafeAt') is not null,
+  'the employee can restore accepted Report safe state after reopening the app');
+reset role;
+select is((select count(*)::integer from public.incident_events
+  where incident_id = (select id from pg_temp.test_incident_ids) and event_type = 'employee_reported_safe'
+    and details = jsonb_build_object('captured_at', now(), 'accuracy_meters', 5, 'assembly_area_index', 0,
+      'validation_rule', 'assembly_circle_v1', 'result', 'inside')),
+  1, 'only the approved evidence fields are persisted in the accepted audit event');
+select is((select count(*)::integer from public.location_observations l
+  join public.incident_roster r on r.id = l.incident_roster_id where r.incident_id = (select id from pg_temp.test_incident_ids)),
+  0, 'Report safe stores no precise location observation');
+select is((select safety_status from public.incident_roster where incident_id = (select id from pg_temp.test_incident_ids)),
+  'employee_reported_safe', 'the accepted result updates roster accountability');
 set local role authenticated;
 select public.acknowledge_my_incident((select id from pg_temp.test_incident_ids),
   'c9000000-0000-4000-8000-000000000001');
@@ -158,6 +198,37 @@ select throws_ok($$select public.acknowledge_my_incident((select id from pg_temp
   'c9000000-0000-4000-8000-000000000001')$$,
   '42501', 'This active incident is not assigned to the employee.',
   'employee cannot retrieve or acknowledge an incident outside their roster');
+select throws_ok($$select public.report_my_incident_safe((select id from pg_temp.test_incident_ids),
+  'c9000000-0000-4000-8000-000000000001', 51.5, -0.1, 5, now())$$,
+  '42501', 'This incident is not assigned to the employee.', 'another employee cannot report against this roster');
+select ok(not has_function_privilege('anon',
+  'public.report_my_incident_safe(uuid,uuid,double precision,double precision,double precision,timestamptz)', 'execute'),
+  'anonymous clients cannot report safety');
+reset role;
+
+select set_config('request.jwt.claim.sub', 'c4000000-0000-4000-8000-000000000001', true);
+set local role authenticated;
+select public.record_manager_accountability((select id from pg_temp.test_incident_ids),
+  (select employee_id from public.incident_roster where incident_id = (select id from pg_temp.test_incident_ids)),
+  'manager_marked_safe', 'Confirmed by test floor warden');
+reset role;
+select set_config('request.jwt.claim.sub', 'c4000000-0000-4000-8000-000000000003', true);
+set local role authenticated;
+select is(public.report_my_incident_safe((select id from pg_temp.test_incident_ids),
+  'c9000000-0000-4000-8000-000000000001', 51.5, -0.1, 5, now()) ->> 'status',
+  'manager_outcome_recorded', 'employee reports cannot overwrite manager accountability');
+reset role;
+select set_config('request.jwt.claim.sub', 'c4000000-0000-4000-8000-000000000001', true);
+set local role authenticated;
+select is(public.end_workplace_incident((select id from pg_temp.test_incident_ids),
+  'resolved', 'Confirmed by test floor warden', true), true, 'the incident resolves through the existing terminal guard');
+reset role;
+select set_config('request.jwt.claim.sub', 'c4000000-0000-4000-8000-000000000003', true);
+set local role authenticated;
+select is(public.report_my_incident_safe((select id from pg_temp.test_incident_ids),
+  'c9000000-0000-4000-8000-000000000001', 51.5, -0.1, 5, now()) ->> 'status',
+  'incident_not_active', 'a terminal incident never accepts another employee report');
+reset role;
 
 select * from finish();
 rollback;

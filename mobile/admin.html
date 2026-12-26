@@ -3,7 +3,8 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Bouncer | Incident manifest</title>
+    <!-- HOSTED ADMIN CONFIG -->
+    <title>Bouncer | Administration</title>
     <style>
       :root { color-scheme: light; font: 15px/1.45 system-ui, sans-serif; color: #172b40; background: #f3f6f9; }
       * { box-sizing: border-box; }
@@ -86,12 +87,31 @@
       #status { color: #52677b; font-size: 13px; }
       @media (max-width: 600px) { header { padding: 20px; } main { margin-top: 18px; padding: 0 12px; } }
       @media (max-width: 760px) { .declare-fields, .auth-form { grid-template-columns: 1fr; } }
+      header { background: #153b48; }
+      header h1 { font-size: clamp(25px, 4vw, 34px); line-height: 1.15; margin: 0; }
+      .auth-panel { padding: clamp(14px, 3vw, 24px); }
+      .auth-form { align-items: end; max-width: 760px; }
+      .auth-form label { display: grid; font-weight: 600; gap: 5px; }
+      .workspace-toolbar { background: #edf4f4; border: 1px solid #d5e4e4; border-radius: 12px; display: grid; gap: 12px; padding: 14px; }
+      .workspace-account { align-items: center; display: flex; flex-wrap: wrap; gap: 10px; justify-content: space-between; }
+      .workspace-selector { display: grid; font-weight: 650; gap: 4px; max-width: 360px; }
+      .workspace-nav { display: flex; flex-wrap: wrap; gap: 8px; }
+      .workspace-nav a { align-items: center; background: white; border: 1px solid #becfd0; border-radius: 8px; color: #153b48; display: inline-flex; font-weight: 650; min-height: 44px; padding: 8px 12px; text-decoration: none; }
+      .workspace-nav a:hover { background: #e1eeee; }
+      :focus-visible { outline: 3px solid #11727b; outline-offset: 3px; }
+      .workplace-section { margin-top: 20px; scroll-margin-top: 16px; }
+      .workplace-section:target { border-color: #67979a; }
+      .roster > p[role="status"], .roster > button { margin-inline: 16px; }
+      .roster > .policy { margin-inline: 16px; }
+      .policy label + label, #policy-fields > label:not(:first-child) { margin-top: 12px; }
+      .policy-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-block: 12px; }
+      .secondary-action { background: white; border-color: #8faeb3; color: #153b48; }
+      .roster select { min-width: 0; }
     </style>
   </head>
   <body>
     <header>
-      <strong>Bouncer</strong>
-      <p>Incident manager · workplace manifest</p>
+      <h1>Bouncer administration</h1>
     </header>
     <main>
       <section class="auth-panel" aria-labelledby="admin-access-heading">
@@ -103,18 +123,46 @@
           <button id="auth-submit" type="submit">Sign in</button>
         </form>
         <div id="admin-context" hidden>
-          <strong id="signed-in-as"></strong>
-          <button id="auth-signout" type="button">Sign out</button>
+          <div class="workspace-toolbar">
+            <div class="workspace-account">
+              <strong id="signed-in-as"></strong>
+              <button id="auth-signout" class="secondary-action" type="button">Sign out</button>
+            </div>
+            <label class="workspace-selector">Assigned workplace
+              <select id="admin-site-select" disabled><option value="">No assigned workplaces</option></select>
+            </label>
+            <nav class="workspace-nav" aria-label="Workplace administration">
+              <a href="#workspace-policy">Policy</a>
+              <a href="#workspace-incidents">Incidents and audit</a>
+              <a href="#workspace-employees">Employees</a>
+              <a href="#workspace-devices">Windows devices</a>
+            </nav>
+          </div>
           <div id="site-list" class="site-list"></div>
-          <section class="roster" aria-labelledby="roster-heading">
-            <h3 id="roster-heading">Supabase employee roster · read only</h3>
-            <label for="admin-site-select" class="roster-note">Assigned workplace</label>
-            <select id="admin-site-select" disabled><option value="">No assigned workplaces</option></select>
-            <p id="roster-status" class="roster-note" role="status">Select an assigned workplace to load its employee roster.</p>
-            <button id="refresh-workplace-roster" type="button" disabled>Refresh employee roster</button>
-            <ul id="roster-list" class="roster-list"></ul>
+          <section id="workspace-policy" class="policy workplace-section" aria-labelledby="policy-heading">
+            <h3 id="policy-heading">Fire evacuation policy</h3>
+            <p id="policy-status" role="status">Choose an assigned workplace to view its published policy.</p>
+            <div id="policy-fields" hidden>
+              <label for="policy-type">Policy type</label>
+              <select id="policy-type" disabled></select>
+              <label for="policy-instructions">Employee instructions</label>
+              <textarea id="policy-instructions" maxlength="4000" placeholder="Write the evacuation instructions employees should follow."></textarea>
+              <label for="assembly-name">Assembly point name</label>
+              <input id="assembly-name" maxlength="120" placeholder="e.g. North car park" />
+              <div class="policy-grid">
+                <label>Latitude<input id="policy-assembly-latitude" type="number" min="-90" max="90" step="any" /></label>
+                <label>Longitude<input id="policy-assembly-longitude" type="number" min="-180" max="180" step="any" /></label>
+                <label>Radius (meters)<input id="policy-assembly-radius" type="number" min="1" step="1" /></label>
+              </div>
+              <div class="policy-actions">
+                <button id="policy-use-current-location" type="button" class="secondary-action">Use current browser location</button>
+                <button id="publish-policy" type="button">Publish new policy version</button>
+              </div>
+              <small id="policy-location-status" role="status"></small>
+              <small id="published-policy-summary"></small>
+            </div>
           </section>
-          <section class="roster" aria-labelledby="site-incidents-heading">
+          <section id="workspace-incidents" class="roster workplace-section" aria-labelledby="site-incidents-heading">
             <h3 id="site-incidents-heading">Supabase incidents</h3>
             <p id="site-incidents-status" role="status">Select an assigned workplace to view its recent incidents.</p>
             <button id="refresh-site-incidents" type="button" disabled>Refresh incident status</button>
@@ -125,7 +173,6 @@
               <button id="declare-site-incident" type="button" disabled>Review &amp; declare incident</button>
               <p id="declare-site-incident-status" role="status">Choose an assigned workplace to declare an incident.</p>
               <small>This creates an active incident and queues alerts for registered phones. Delivery is not guaranteed. Workstation restriction commands are not connected.</small>
-              <p class="notice">Prototype testing only: phone delivery is not guaranteed, Supabase location reporting and Windows restriction are not connected, and this page is not an operational emergency system. Use synthetic accounts and test data.</p>
             </section>
             <dialog id="declaration-dialog" class="policy" aria-labelledby="declaration-heading">
               <form id="declaration-form">
@@ -216,7 +263,13 @@
               </form>
             </dialog>
           </section>
-          <section class="enrollments" aria-labelledby="workstation-enrollment-heading">
+          <section id="workspace-employees" class="roster workplace-section" aria-labelledby="roster-heading">
+            <h3 id="roster-heading">Workplace employees</h3>
+            <p id="roster-status" class="roster-note" role="status">Select an assigned workplace to load its employee roster.</p>
+            <button id="refresh-workplace-roster" type="button" disabled>Refresh employee roster</button>
+            <ul id="roster-list" class="roster-list"></ul>
+          </section>
+          <section id="workspace-devices" class="enrollments workplace-section" aria-labelledby="workstation-enrollment-heading">
             <h3 id="workstation-enrollment-heading">Windows workstation enrollment</h3>
             <p>Review decisions apply only to this workplace. Approve only laptops the organization controls. This review does not connect the agent or enable incident commands.</p>
             <p id="workstation-enrollment-status" role="status">Select an assigned workplace to load workstation requests.</p>
@@ -225,28 +278,10 @@
             <p id="workstation-check-in-freshness-note" hidden></p>
             <ul id="workstation-enrollment-list" class="enrollment-list"></ul>
           </section>
-          <section class="policy" aria-labelledby="policy-heading">
-            <h3 id="policy-heading">Fire evacuation policy</h3>
-            <p id="policy-status" role="status">Choose an assigned workplace to view its published policy.</p>
-            <div id="policy-fields" hidden>
-              <label for="policy-type">Policy type</label>
-              <select id="policy-type" disabled></select>
-              <label for="policy-instructions">Employee instructions</label>
-              <textarea id="policy-instructions" maxlength="4000" placeholder="Write the evacuation instructions employees should follow."></textarea>
-              <label for="assembly-name">Assembly point name</label>
-              <input id="assembly-name" maxlength="120" placeholder="e.g. North car park" />
-              <div class="policy-grid">
-                <label>Latitude<input id="policy-assembly-latitude" type="number" min="-90" max="90" step="any" /></label>
-                <label>Longitude<input id="policy-assembly-longitude" type="number" min="-180" max="180" step="any" /></label>
-                <label>Radius (meters)<input id="policy-assembly-radius" type="number" min="1" step="1" /></label>
-              </div>
-              <button id="publish-policy" type="button">Publish new policy version</button>
-              <small id="published-policy-summary"></small>
-            </div>
-          </section>
-          <small>Policy publication is limited to the designated site owner. Supabase declaration is available to assigned site administrators; the local demo controls below remain separate.</small>
+          <small>Policy publication is limited to the designated site owner. Supabase declaration is available to assigned site administrators<!-- BEGIN LOCAL DEMO -->; the local demo controls below remain separate<!-- END LOCAL DEMO -->.</small>
         </div>
       </section>
+      <!-- BEGIN LOCAL DEMO -->
       <div class="notice"><strong>Local synthetic test controls:</strong> the incident tools below use a sample employee roster and in-memory server data. They are not connected to your signed-in account or Supabase and must not be used with real employee data.</div>
       <section class="declare">
         <h2>Declare a local demo incident</h2>
@@ -271,8 +306,10 @@
         <h2 id="title">Local demo employee manifest</h2>
         <div id="content" class="empty">Send a test incident from the Bouncer phone app to populate the manifest.</div>
       </section>
+      <!-- END LOCAL DEMO -->
     </main>
     <script type="module" src="/admin-auth.mjs"></script>
+    <!-- BEGIN LOCAL DEMO -->
     <script type="module">
       import { canManagerMarkSafe } from '/manifestActions.mjs';
 
@@ -451,5 +488,6 @@
       void refreshManifest();
       setInterval(() => void refreshManifest(), 5000);
     </script>
+    <!-- END LOCAL DEMO -->
   </body>
 </html>

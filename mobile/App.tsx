@@ -5,13 +5,15 @@ import Constants from 'expo-constants';
 import * as Notifications from 'expo-notifications';
 import { AndroidImportance } from 'expo-notifications';
 import * as SecureStore from 'expo-secure-store';
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { AppState, Linking, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Fragment, useCallback, useEffect, useRef, useState, type ComponentRef } from 'react';
+import { AppState, KeyboardAvoidingView, Linking, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { evaluateAssemblyAreaReport, type AssemblyArea } from './assemblySafety.mjs';
 import { getFreshLocation } from './freshLocation.mjs';
-import { createIncidentSessionStore, getActiveIncident, loadActiveIncidentForSession, normalizeApiUrl, postIncidentAcknowledgement } from './incidentSession.mjs';
-import { createEmployeeDeviceRegistrar, resolveSupabaseUrlForDevice } from './employeeDeviceRegistration.mjs';
-import { getSupabaseTerminalAction, normalizeEmployeeIncidents } from './supabaseEmployeeIncident.mjs';
+import { createIncidentSessionStore, getActiveIncident, loadActiveIncidentForSession, normalizeApiUrl, postIncidentAcknowledgement, withIncidentCheckDeadline } from './incidentSession.mjs';
+import { createEmployeeDeviceRegistrar } from './employeeDeviceRegistration.mjs';
+import { getAppBackend, useLocalDemo } from './appBackend';
+import { getSupabaseTerminalAction, normalizeEmployeeIncidents, requestReportSafePermission } from './supabaseEmployeeIncident.mjs';
+import { ManagerDeclaration } from './ManagerDeclaration';
 import { isIncidentLocationTaskRunning, startIncidentLocationTask, stopIncidentLocationTask } from './incidentLocationTask';
 
 type Incident = {
@@ -22,6 +24,8 @@ type Incident = {
   assemblyArea: AssemblyArea | null;
   source?: 'local' | 'supabase';
   acknowledgedAt?: string | null;
+  policyVersion?: number;
+  employeeReportedSafeAt?: string | null;
 };
 
 type LocationState = 'waiting' | 'not_requested' | 'permission' | 'reading' | 'ready' | 'denied' | 'error';
@@ -42,11 +46,19 @@ const DEFAULT_PROTOCOL =
   'Leave by the nearest safe exit. Go to the north car park assembly point. Follow workplace instructions and do not re-enter until the incident manager says it is safe.';
 const incidentSessionStore = createIncidentSessionStore(SecureStore);
 
+async function createEmployeeRegistrar(apiUrl: string) {
+  const config = await getAppBackend(apiUrl);
+  const sessionKey = useLocalDemo ? undefined : `bouncer.employee-session.${new URL(config.url).hostname}`;
+  return createEmployeeDeviceRegistrar({ ...config, sessionStore: SecureStore, sessionKey });
+}
+
 export default function App() {
   const [apiUrl, setApiUrl] = useState(process.env.EXPO_PUBLIC_API_URL ?? '');
   const [pushToken, setPushToken] = useState<string | null>(null);
   const [sessionRestored, setSessionRestored] = useState(false);
+  const [sessionRestoreAttempt, setSessionRestoreAttempt] = useState(0);
   const [activeIncidentChecked, setActiveIncidentChecked] = useState(false);
+  const [incidentCheckError, setIncidentCheckError] = useState<string | null>(null);
   const [pushStatus, setPushStatus] = useState('Restoring saved device setup…');
   const [employeeEmail, setEmployeeEmail] = useState('');
   const [employeePassword, setEmployeePassword] = useState('');
@@ -81,59 +93,56 @@ export default function App() {
     let active = true;
     void (async () => {
       try {
-        const session = await incidentSessionStore.load(process.env.EXPO_PUBLIC_API_URL ?? '');
+        const session = await withIncidentCheckDeadline(incidentSessionStore.load(process.env.EXPO_PUBLIC_API_URL ?? ''));
         if (!active) return;
-        setApiUrl(session.apiUrl);
+        setApiUrl(useLocalDemo ? session.apiUrl : '');
         setPushToken(session.pushToken);
         setPushStatus(session.pushToken
-          ? 'Saved device setup restored. Re-register if the local server was restarted.'
+          ? useLocalDemo ? 'Saved device setup restored. Re-register if the local server was restarted.' : 'Saved notification setup restored.'
           : 'Notifications are not registered.');
 
-        if (session.apiUrl && session.pushToken) {
+        if ((!useLocalDemo || session.apiUrl) && session.pushToken) {
           try {
-            const localUrl = normalizeApiUrl(session.apiUrl);
-            const configResponse = await fetch(`${localUrl}/api/admin/config`, { cache: 'no-store' });
-            const config = await configResponse.json();
-            if (configResponse.ok && config.enabled) {
-              const registrar = createEmployeeDeviceRegistrar({
-                url: resolveSupabaseUrlForDevice(config.url, localUrl),
-                publicKey: config.publicKey,
-                sessionStore: SecureStore,
-              });
-              const identity = await registrar.loadSession();
-              if (identity) {
-                employeeRegistrar.current = registrar;
-                try {
-                  await registrar.registerDevice({
-                    expoPushToken: session.pushToken,
-                    platform: Platform.OS,
-                    deviceName: Constants.deviceName ?? 'Android phone',
-                  });
-                } catch (error) {
-                  if (active) setCompanyDeviceStatus(`Employee session restored, but phone registration needs attention. ${error instanceof Error ? error.message : ''}`.trim());
-                }
-                if (!active) return;
-                setEmployeeEmail(identity.email);
-                setCompanyEmployeeLinked(true);
-                setCompanyDeviceStatus((current) => current.startsWith('Employee session restored,')
-                  ? current
-                  : `Linked to ${identity.email || 'the signed-in employee'} in Supabase.`);
+            const { registrar, identity } = await withIncidentCheckDeadline((async () => {
+              const registrar = await createEmployeeRegistrar(normalizeApiUrl(session.apiUrl));
+              return { registrar, identity: await registrar.loadSession() };
+            })());
+            if (!active) return;
+            if (identity) {
+              employeeRegistrar.current = registrar;
+              try {
+                await withIncidentCheckDeadline(registrar.registerDevice({
+                  expoPushToken: session.pushToken,
+                  platform: Platform.OS,
+                  deviceName: Constants.deviceName ?? 'Android phone',
+                }));
+              } catch (error) {
+                if (active) setCompanyDeviceStatus(`Employee session restored, but phone registration needs attention. ${error instanceof Error ? error.message : ''}`.trim());
               }
+              if (!active) return;
+              setEmployeeEmail(identity.email);
+              setCompanyEmployeeLinked(true);
+              setCompanyDeviceStatus((current) => current.startsWith('Employee session restored,')
+                ? current
+                : `Linked to ${identity.email || 'the signed-in employee'} in Supabase.`);
             }
           } catch (error) {
-            if (active) setCompanyDeviceStatus(`Saved employee session could not be restored. ${error instanceof Error ? error.message : ''}`.trim());
+            if (active) {
+              setCompanyDeviceStatus(`Saved employee session could not be restored. ${error instanceof Error ? error.message : ''}`.trim());
+              setIncidentCheckError('Saved employee session could not be restored. Retry the incident check or contact management.');
+            }
           }
         }
         if (active) setSessionRestored(true);
       } catch (error) {
         if (!active) return;
         setPushStatus(`Saved device setup could not be restored. Register again. ${error instanceof Error ? error.message : ''}`.trim());
-        setApiUrl(process.env.EXPO_PUBLIC_API_URL ?? '');
+        setApiUrl(useLocalDemo ? process.env.EXPO_PUBLIC_API_URL ?? '' : '');
         setSessionRestored(true);
       }
     })();
     return () => { active = false; };
-  }, []);
+  }, [sessionRestoreAttempt]);
 
   const postLocationUpdate = useCallback(async (incidentId: string, locationPayload: Record<string, unknown> | null, status: string) => {
     try {
@@ -159,9 +168,9 @@ export default function App() {
     setLocation(null);
     setLocationError(null);
     setLocationState('waiting');
-    setSafeReportState('not_reported');
+    setSafeReportState(incoming.employeeReportedSafeAt ? 'reported' : 'not_reported');
     setSafeReportMessage(null);
-    setSafeReportedAt(null);
+    setSafeReportedAt(incoming.employeeReportedSafeAt ?? null);
     setTrackingMessage(null);
 
     const parsedServerNow = serverNow ? Date.parse(serverNow) : Number.NaN;
@@ -235,21 +244,12 @@ export default function App() {
 
   const retryAcknowledgement = async () => {
     if (!incident) return;
-    setAcknowledgementState('pending');
-    setAcknowledgementError(null);
     if (incident.source === 'supabase') {
-      try {
-        if (!employeeRegistrar.current) throw new Error('Sign in with the linked employee account again.');
-        const confirmedAt = await employeeRegistrar.current.acknowledgeIncident(incident.id);
-        setAcknowledgementState('confirmed');
-        setAcknowledgementError(null);
-        setAcknowledgedAt(Date.parse(confirmedAt));
-      } catch (error) {
-        setAcknowledgementState('failed');
-        setAcknowledgementError(`Bouncer could not confirm your acknowledgement. Tell management so they can account for you. ${error instanceof Error ? error.message : ''}`);
-      }
+      await acknowledgeSupabaseIncident(incident.id);
       return;
     }
+    setAcknowledgementState('pending');
+    setAcknowledgementError(null);
     const acknowledgement = await postIncidentAcknowledgement({
       apiUrl: normalizedApiUrl,
       incidentId: incident.id,
@@ -270,18 +270,24 @@ export default function App() {
     setLocationState('not_requested');
   };
 
-  const acknowledgeCurrentIncident = async () => {
-    if (!incident || incident.source !== 'supabase' || acknowledgementState !== 'required') return;
+  const acknowledgeSupabaseIncident = async (incidentId: string) => {
+    const registrar = employeeRegistrar.current;
+    const isCurrent = () => activeIncidentRef.current?.id === incidentId && employeeRegistrar.current === registrar;
+    if (!isCurrent()) return false;
     setAcknowledgementState('pending');
     setAcknowledgementError(null);
     try {
-      if (!employeeRegistrar.current) throw new Error('The signed-in employee session is unavailable. Sign in again or tell management.');
-      const confirmedAt = await employeeRegistrar.current.acknowledgeIncident(incident.id);
+      if (!registrar) throw new Error('The signed-in employee session is unavailable. Sign in again or tell management.');
+      const confirmedAt = await registrar.acknowledgeIncident(incidentId);
+      if (!isCurrent()) return false;
       setAcknowledgementState('confirmed');
       setAcknowledgedAt(Date.parse(confirmedAt));
+      return true;
     } catch (error) {
+      if (!isCurrent()) return false;
       setAcknowledgementState('failed');
       setAcknowledgementError(`Your instructions are available, but Bouncer could not confirm your acknowledgement. Tell management so they can account for you. ${error instanceof Error ? error.message : ''}`);
+      return false;
     }
   };
 
@@ -363,6 +369,7 @@ export default function App() {
       })();
       return;
     }
+    if (!useLocalDemo) return;
     if (data.action === 'resolved') {
       if (!activeIncidentRef.current || activeIncidentRef.current.id === incidentId) {
         setIncident(null);
@@ -394,7 +401,7 @@ export default function App() {
 
   const refreshActiveIncident = useCallback(async () => {
     if (!sessionRestored) return;
-    if (!normalizedApiUrl || !pushToken) {
+    if ((useLocalDemo && !normalizedApiUrl) || !pushToken) {
       setActiveIncidentChecked(true);
       return;
     }
@@ -403,14 +410,26 @@ export default function App() {
     const incidentAtRequestStart = activeIncidentRef.current?.id ?? null;
     const registrar = employeeRegistrar.current;
     try {
-      const lookup = await loadActiveIncidentForSession(
+      const lookup = await withIncidentCheckDeadline(loadActiveIncidentForSession(
         registrar ? async () => normalizeEmployeeIncidents(await registrar.getActiveIncidents()) : null,
-        () => getActiveIncident({ apiUrl: normalizedApiUrl, device: pushToken }),
-      );
+        useLocalDemo ? () => getActiveIncident({ apiUrl: normalizedApiUrl, device: pushToken }) : null,
+      ));
       if (employeeRegistrar.current !== registrar) return;
+      if (registrar || (lookup.source === 'local' && lookup.result.ok)) {
+        setIncidentCheckError((current) => registrar || current?.startsWith('Saved employee session') !== true ? null : current);
+      }
       const current = activeIncidentRef.current;
       if (lookup.source === 'supabase') {
-        const active = lookup.incidents;
+        const active: Incident[] = lookup.incidents;
+        if (!active.length) {
+          setActiveIncidentChoices([]);
+          if (registrar && current?.source === 'supabase' && current.id === incidentAtRequestStart) {
+            setIncident(null);
+            setResolvedNotice(`${current.title} is no longer active on the server. Check with management if you need help.`);
+            handledIncidentIds.current.delete(current.id);
+          }
+          return;
+        }
         if (active.length > 1 && !active.some((item) => item.id === current?.id)) {
           setIncident(null);
           setActiveIncidentChoices(active);
@@ -435,6 +454,7 @@ export default function App() {
       if (!result.ok) {
         if (!registrar || (current && current.source !== 'supabase')) {
           setPushStatus(`Could not check for an active demo incident. ${result.error}`);
+          setIncidentCheckError(result.error);
         }
         return;
       }
@@ -464,7 +484,7 @@ export default function App() {
       }
     } catch (error) {
       if (employeeRegistrar.current === registrar) {
-        setPushStatus(`Could not check your active Bouncer incident. ${error instanceof Error ? error.message : ''}`.trim());
+        setIncidentCheckError(error instanceof Error ? error.message : 'Could not contact Bouncer.');
       }
     } finally {
       if (employeeRegistrar.current === registrar) setActiveIncidentChecked(true);
@@ -498,7 +518,7 @@ export default function App() {
   }, [refreshActiveIncident]);
 
   const registerForPush = async () => {
-    if (!normalizedApiUrl) {
+    if (useLocalDemo && !normalizedApiUrl) {
       setPushStatus('Enter the local server address first.');
       return;
     }
@@ -509,7 +529,8 @@ export default function App() {
     setBusy(true);
     setPushStatus('Setting up Android notifications…');
     try {
-      await incidentSessionStore.saveApiUrl(normalizedApiUrl);
+      if (useLocalDemo) await incidentSessionStore.saveApiUrl(normalizedApiUrl);
+      else await getAppBackend('');
       if (Platform.OS === 'android') {
         await Notifications.setNotificationChannelAsync('incidents', {
           name: 'Incident alerts',
@@ -523,15 +544,22 @@ export default function App() {
       if (!permission.granted) throw new Error('Notification permission was not granted.');
       if (!projectId) throw new Error('EAS project ID is not configured yet. Complete the EAS setup step first.');
       const result = await Notifications.getExpoPushTokenAsync({ projectId });
-      const response = await fetch(`${normalizedApiUrl}/api/devices/register`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ token: result.data, platform: Platform.OS, deviceName: Constants.deviceName ?? 'Android device' }),
-      });
-      if (!response.ok) throw new Error(`Device registration failed with HTTP ${response.status}.`);
+      if (useLocalDemo) {
+        const response = await fetch(`${normalizedApiUrl}/api/devices/register`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ token: result.data, platform: Platform.OS, deviceName: Constants.deviceName ?? 'Android device' }),
+        });
+        if (!response.ok) throw new Error(`Device registration failed with HTTP ${response.status}.`);
+      } else if (employeeRegistrar.current) {
+        await employeeRegistrar.current.registerDevice({
+          expoPushToken: result.data, platform: Platform.OS, deviceName: Constants.deviceName ?? 'Android phone',
+        });
+      }
       await incidentSessionStore.savePushToken(result.data);
       setApiUrl(normalizedApiUrl);
-      setPushStatus('Registered with the local prototype server.');
+      setPushStatus(useLocalDemo ? 'Registered with the local prototype server.' :
+        employeeRegistrar.current ? 'Phone notifications are registered.' : 'Notifications enabled. Sign in to link this phone.');
       setPushToken(result.data);
     } catch (error) {
       setPushStatus(error instanceof Error ? error.message : 'Push registration failed.');
@@ -560,7 +588,7 @@ export default function App() {
   };
 
   const linkCompanyEmployee = async () => {
-    if (!normalizedApiUrl || !pushToken) {
+    if ((useLocalDemo && !normalizedApiUrl) || !pushToken) {
       setCompanyDeviceStatus('Set up incident notifications first so this phone has a push token to register.');
       return;
     }
@@ -571,14 +599,7 @@ export default function App() {
     setBusy(true);
     setCompanyDeviceStatus('Signing in and linking this phone to the employee account…');
     try {
-      const configResponse = await fetch(`${normalizedApiUrl}/api/admin/config`, { cache: 'no-store' });
-      const config = await configResponse.json();
-      if (!configResponse.ok || !config.enabled) throw new Error('Supabase sign-in is not configured on the local server.');
-      const registrar = createEmployeeDeviceRegistrar({
-        url: resolveSupabaseUrlForDevice(config.url, normalizedApiUrl),
-        publicKey: config.publicKey,
-        sessionStore: SecureStore,
-      });
+      const registrar = await createEmployeeRegistrar(normalizedApiUrl);
       let identity = await registrar.loadSession();
       if (!identity) {
         identity = await registrar.signIn({ email: employeeEmail, password: employeePassword });
@@ -620,22 +641,48 @@ export default function App() {
 
   const reportSafe = async () => {
     if (!incident || safeReportState === 'checking' || safeReportState === 'sending') return;
-    if (!normalizedApiUrl) {
+    const authenticatedReport = incident.source === 'supabase';
+    if (authenticatedReport && acknowledgementState === 'pending') return;
+    const registrar = employeeRegistrar.current;
+    if (authenticatedReport ? !registrar : !normalizedApiUrl) {
       setSafeReportState('not_confirmed');
       setSafeReportMessage('No server connection is configured. Your report was not recorded; tell management.');
       return;
     }
-    if (!incident.assemblyArea) {
+    if (!authenticatedReport && !incident.assemblyArea) {
       setSafeReportState('not_confirmed');
       setSafeReportMessage(describeSafeReportReason('assembly_area_unconfigured'));
       return;
     }
     setSafeReportState('checking');
-    setSafeReportMessage('Requesting a fresh location check…');
+    setSafeReportMessage(authenticatedReport && acknowledgementState !== 'confirmed'
+      ? 'Confirming your acknowledgement…'
+      : 'Requesting a fresh location check…');
     try {
-      const permission = await Location.requestForegroundPermissionsAsync();
+      const permission = authenticatedReport
+        ? await requestReportSafePermission({
+          acknowledged: acknowledgementState === 'confirmed',
+          acknowledge: () => acknowledgeSupabaseIncident(incident.id),
+          isCurrent: () => activeIncidentRef.current?.id === incident.id && employeeRegistrar.current === registrar,
+          requestPermission: () => {
+            setSafeReportMessage('Requesting a fresh location check…');
+            return Location.requestForegroundPermissionsAsync();
+          },
+        })
+        : await Location.requestForegroundPermissionsAsync();
+      if (activeIncidentRef.current?.id !== incident.id) return;
+      if (!permission) {
+        setSafeReportState('not_confirmed');
+        setSafeReportMessage('Bouncer could not start the assembly-area check. Try again or tell management.');
+        return;
+      }
       if (permission.status !== 'granted') {
-        await submitSafeReport(incident, false, null);
+        if (authenticatedReport) {
+          setSafeReportState('not_confirmed');
+          setSafeReportMessage(describeSafeReportReason('location_unavailable'));
+        } else {
+          await submitSafeReport(incident, false, null);
+        }
         return;
       }
 
@@ -650,6 +697,37 @@ export default function App() {
         accuracyMeters: reading.coords.accuracy,
         capturedAt: new Date(reading.timestamp + serverClockOffsetMs.current).toISOString(),
       };
+      if (authenticatedReport && registrar) {
+        if (activeIncidentRef.current?.id !== incident.id || employeeRegistrar.current !== registrar) return;
+        if (AppState.currentState !== 'active') {
+          setSafeReportState('not_confirmed');
+          setSafeReportMessage('Return to Bouncer to try the assembly-area check again.');
+          return;
+        }
+        if (reading.coords.accuracy === null || !Number.isFinite(reading.coords.accuracy)) {
+          setSafeReportState('not_confirmed');
+          setSafeReportMessage(describeSafeReportReason('location_uncertain'));
+          return;
+        }
+        setSafeReportState('sending');
+        setSafeReportMessage('Checking the location against the assembly area…');
+        const result = await registrar.reportSafe(incident.id, {
+          latitude: reading.coords.latitude,
+          longitude: reading.coords.longitude,
+          accuracyMeters: reading.coords.accuracy,
+          capturedAt: new Date(reading.timestamp).toISOString(),
+        });
+        if (activeIncidentRef.current?.id !== incident.id || employeeRegistrar.current !== registrar) return;
+        if ((result.status === 'accepted' || result.status === 'already_reported') && typeof result.reportedAt === 'string') {
+          setSafeReportedAt(result.reportedAt);
+          setSafeReportState('reported');
+          setSafeReportMessage(null);
+        } else {
+          setSafeReportState('not_confirmed');
+          setSafeReportMessage(describeSafeReportReason(result.status));
+        }
+        return;
+      }
       const check = evaluateAssemblyAreaReport({
         incidentActive: true,
         acknowledged: acknowledgedAt !== null,
@@ -682,10 +760,13 @@ export default function App() {
       }
       setSafeReportedAt(result.report.reportedAt ?? new Date().toISOString());
       setSafeReportState('reported');
-      setSafeReportMessage('Bouncer recorded your report. It reflects your action and location check, not manager verification.');
+      setSafeReportMessage(null);
     } catch (error) {
+      if (activeIncidentRef.current?.id !== incident.id) return;
       setSafeReportState('not_confirmed');
-      setSafeReportMessage(`Bouncer could not confirm your report. Stay with the group and tell management. ${error instanceof Error ? error.message : 'Location check failed.'}`);
+      setSafeReportMessage(authenticatedReport
+        ? 'Bouncer could not confirm your report. Try again or tell management so they can check on you.'
+        : `Bouncer could not confirm your report. Stay with the group and tell management. ${error instanceof Error ? error.message : 'Location check failed.'}`);
     }
   };
 
@@ -717,16 +798,32 @@ export default function App() {
     }
   };
 
+  const incidentScroll = useRef<ComponentRef<typeof ScrollView>>(null);
+  const displayedIncidentId = incident?.id;
+  useEffect(() => {
+    if (displayedIncidentId) incidentScroll.current?.scrollTo({ y: 0, animated: false });
+  }, [displayedIncidentId]);
+
   const selectActiveIncident = async (selected: Incident) => {
     handledIncidentIds.current.add(selected.id);
     await handleIncidentOpen(selected, selected.acknowledgedAt);
   };
 
-  if (activeIncidentChoices.length > 1 && !incident) {
-    return (
-      <View style={styles.container}>
-        <StatusBar style="dark" />
-        <ScrollView contentContainerStyle={styles.content}>
+  const choosingIncident = activeIncidentChoices.length > 1 && !incident;
+  const reportPending = safeReportState === 'checking' || safeReportState === 'sending' ||
+    (incident?.source === 'supabase' && acknowledgementState === 'pending');
+  const safeReportControl = safeReportState === 'reported' ? (
+    <Text accessibilityLiveRegion="polite" style={styles.reportedText}>
+      {safeReportedAt ? `Employee report recorded at ${new Date(safeReportedAt).toLocaleTimeString()}.` : 'Employee report recorded.'}
+    </Text>
+  ) : (
+    <Pressable accessibilityRole="button" disabled={reportPending} onPress={() => void reportSafe()}
+      style={[styles.safeButton, reportPending && styles.disabledButton]}>
+      <Text style={styles.safeButtonText}>{safeReportState === 'checking' ? 'Checking location…' : 'Report safe at assembly point'}</Text>
+    </Pressable>
+  );
+  const employeeContent = choosingIncident ? (
+        <>
           <Text style={styles.eyebrow}>ACTIVE INCIDENTS</Text>
           <Text style={styles.title}>Choose an incident</Text>
           <Text style={styles.body}>You have more than one active incident assigned to your employee account. Open each relevant instruction set and contact management if these incidents overlap.</Text>
@@ -739,27 +836,26 @@ export default function App() {
               </View>
             </Pressable>
           ))}
-        </ScrollView>
-      </View>
-    );
-  }
-
-  if (incident) {
-    return (
-      <View style={styles.container}>
-        <StatusBar style="dark" />
-        <ScrollView contentContainerStyle={styles.content}>
-          <Text style={styles.eyebrow}>ACTIVE INCIDENT</Text>
-          <Text style={styles.title}>{incident.title}</Text>
+        </>
+  ) : incident ? (
+        <>
+          <View style={styles.incidentHeader}>
+            <Text style={styles.incidentKicker}>Active incident</Text>
+            <Text accessibilityRole="header" style={styles.incidentTitle}>{incident.title}</Text>
+          </View>
+          <View style={styles.protocolCard}>
+            <Text accessibilityRole="header" style={styles.incidentSectionTitle}>What to do now</Text>
+            <Text style={styles.protocolText}>{incident.protocol}</Text>
+            {incident.policyVersion ? <Text style={styles.protocolVersion}>Procedure version {incident.policyVersion} · saved at declaration</Text> : null}
+          </View>
           <View style={styles.ackCard}>
-            <View style={styles.indicator} />
             <View style={styles.cardText}>
-              <Text style={styles.cardTitle}>
-                {acknowledgementState === 'required' ? 'Action required' : acknowledgementState === 'confirmed' ? 'Acknowledged' : acknowledgementState === 'pending' ? 'Sending acknowledgement…' : 'Acknowledgement not confirmed'}
+              <Text accessibilityRole="header" accessibilityLiveRegion="polite" style={styles.incidentSectionTitle}>
+                {acknowledgementState === 'required' ? 'Acknowledge the incident' : acknowledgementState === 'confirmed' ? 'Acknowledged' : acknowledgementState === 'pending' ? 'Sending acknowledgement…' : 'Acknowledgement not confirmed'}
               </Text>
               <Text style={styles.body}>
                 {acknowledgementState === 'required'
-                  ? 'Read the instructions, then acknowledge that you are taking action.'
+                  ? 'Confirm that you’ve received the instructions and are taking action.'
                   : acknowledgementState === 'confirmed'
                   ? `Server confirmed at ${acknowledgedAt ? new Date(acknowledgedAt).toLocaleTimeString() : ''}.`
                   : acknowledgementState === 'pending'
@@ -768,26 +864,26 @@ export default function App() {
               </Text>
               {acknowledgementError ? <Text style={styles.error}>{acknowledgementError}</Text> : null}
               {acknowledgementState === 'required' ? (
-                <Pressable accessibilityRole="button" onPress={() => void acknowledgeCurrentIncident()} style={styles.retryButton}>
-                  <Text style={styles.retryButtonText}>Acknowledge and take action</Text>
+                <Pressable accessibilityRole="button" onPress={() => void acknowledgeSupabaseIncident(incident.id)} style={styles.primaryButton}>
+                  <Text style={styles.primaryButtonText}>Acknowledge</Text>
                 </Pressable>
               ) : null}
               {acknowledgementState === 'failed' ? (
-                <Pressable accessibilityRole="button" onPress={() => void retryAcknowledgement()} style={styles.retryButton}>
-                  <Text style={styles.retryButtonText}>Retry acknowledgement</Text>
+                <Pressable accessibilityRole="button" onPress={() => void retryAcknowledgement()} style={styles.secondaryButton}>
+                  <Text style={styles.secondaryButtonText}>Retry acknowledgement</Text>
                 </Pressable>
               ) : null}
             </View>
           </View>
-          <View style={styles.protocolCard}>
-            <Text style={styles.sectionLabel}>RESPONSE INSTRUCTIONS</Text>
-            <Text style={styles.protocolTitle}>{incident.title}</Text>
-            <Text style={styles.body}>{incident.protocol}</Text>
-          </View>
           {incident.source === 'supabase' ? (
-            <View style={styles.locationCard}>
-              <Text style={styles.sectionLabel}>LOCATION AND ASSEMBLY REPORTING</Text>
-              <Text style={styles.body}>This incident is using the authenticated Bouncer service. Location reporting and Report safe are not connected for this incident yet. Follow the instructions and tell management when you reach the assembly point so they can account for you manually.</Text>
+            <View style={styles.safeCard}>
+              <Text accessibilityRole="header" style={styles.incidentSectionTitle}>At the assembly point</Text>
+              {safeReportState !== 'reported' && <>
+                <Text style={styles.body}>Report your arrival using one location check. Bouncer records an accepted result without saving your coordinates. You can also tell management you’ve arrived.</Text>
+                {acknowledgementState !== 'confirmed' && <Text style={styles.privacyNote}>Report safe also acknowledges this incident before requesting location.</Text>}
+              </>}
+              {safeReportMessage && <Text accessibilityLiveRegion="polite" style={styles.safeReportMessage}>{safeReportMessage}</Text>}
+              {safeReportControl}
             </View>
           ) : <>
           <View style={styles.locationCard}>
@@ -836,76 +932,89 @@ export default function App() {
                 : 'No assembly area was configured for this test incident. Follow the instructions and tell management when you arrive.'}
             </Text>
             {safeReportMessage ? <Text accessibilityLiveRegion="polite" style={safeReportState === 'reported' ? styles.reportedText : styles.safeReportMessage}>{safeReportMessage}</Text> : null}
-            {safeReportedAt ? <Text style={styles.body}>Report recorded at {new Date(safeReportedAt).toLocaleTimeString()}.</Text> : null}
-            <Pressable
-              accessibilityRole="button"
-              disabled={safeReportState === 'checking' || safeReportState === 'sending' || safeReportState === 'reported'}
-              onPress={() => void reportSafe()}
-              style={[styles.safeButton, (safeReportState === 'checking' || safeReportState === 'sending' || safeReportState === 'reported') && styles.disabledButton]}
-            >
-              <Text style={styles.safeButtonText}>{safeReportState === 'reported' ? 'Report recorded' : safeReportState === 'checking' ? 'Checking location…' : 'Report safe at assembly point'}</Text>
-            </Pressable>
+            {safeReportControl}
           </View>
           </>}
-        </ScrollView>
-      </View>
-    );
-  }
-
-  if (!activeIncidentChecked) {
-    return (
-      <View style={styles.container}>
-        <StatusBar style="dark" />
-        <View style={styles.content}>
+        </>
+  ) : !activeIncidentChecked ? (
+        <>
           <Text style={styles.eyebrow}>BOUNCER</Text>
           <Text style={styles.title}>Checking incident status…</Text>
           <Text style={styles.body}>Bouncer is checking whether there is an active incident for this device.</Text>
-        </View>
-      </View>
-    );
-  }
-
-  return (
-    <View style={styles.container}>
-      <StatusBar style="dark" />
-      <ScrollView contentContainerStyle={styles.content}>
-        <Text style={styles.eyebrow}>ANDROID DEVICE SPIKE</Text>
-        <Text style={styles.title}>Bouncer</Text>
+        </>
+  ) : (
+      <>
         {resolvedNotice ? <View style={styles.resolvedCard}><Text style={styles.resolvedText}>{resolvedNotice}</Text></View> : null}
-        <Text style={styles.description}>Register this Android device and test the incident response flow. When an incident is active, Bouncer opens its instructions here.</Text>
-        <View style={styles.readyCard}>
-          <View style={styles.indicator} />
+        {incidentCheckError && <View style={styles.ackCard}>
           <View style={styles.cardText}>
-            <Text style={styles.cardTitle}>{pushToken ? 'Push token registered' : 'App is running'}</Text>
-            <Text style={styles.body}>{pushStatus}</Text>
+            <Text style={styles.cardTitle}>Incident status unavailable</Text>
+            <Text style={styles.body}>{incidentCheckError}</Text>
+            <Pressable accessibilityRole="button" onPress={() => {
+              if (employeeRegistrar.current) {
+                void refreshActiveIncident();
+              } else {
+                setIncidentCheckError(null);
+                setSessionRestored(false);
+                setActiveIncidentChecked(false);
+                setSessionRestoreAttempt((attempt) => attempt + 1);
+              }
+            }} style={styles.secondaryButton}>
+              <Text style={styles.secondaryButtonText}>Retry incident check</Text>
+            </Pressable>
           </View>
+        </View>}
+        <View style={styles.setupCard}>
+          <Text accessibilityRole="header" style={styles.incidentSectionTitle}>Incident notifications</Text>
+          <Text accessibilityLiveRegion="polite" style={styles.body}>{pushStatus}</Text>
+          {useLocalDemo && <View style={styles.setupField}>
+            <Text style={styles.fieldLabel}>Local server address</Text>
+            <TextInput accessibilityLabel="Local server address" autoCapitalize="none" autoCorrect={false} editable={sessionRestored && !busy} keyboardType="url" onChangeText={setApiUrl} style={styles.input} value={apiUrl} />
+          </View>}
+          <Pressable accessibilityRole="button" disabled={busy || !sessionRestored} onPress={registerForPush} style={[pushToken ? styles.secondaryButton : styles.primaryButton, (busy || !sessionRestored) && styles.disabledButton]}>
+            <Text style={pushToken ? styles.secondaryButtonText : styles.primaryButtonText}>{busy ? 'Please wait…' : pushToken ? 'Register device again' : 'Enable incident notifications'}</Text>
+          </Pressable>
         </View>
-        <Text style={styles.sectionLabel}>LOCAL SERVER ADDRESS</Text>
-        <TextInput accessibilityLabel="Local server address" autoCapitalize="none" autoCorrect={false} editable={sessionRestored && !busy} keyboardType="url" onChangeText={setApiUrl} style={styles.input} value={apiUrl} />
-        <Pressable accessibilityRole="button" disabled={busy || !sessionRestored} onPress={registerForPush} style={[styles.primaryButton, (busy || !sessionRestored) && styles.disabledButton]}>
-          <Text style={styles.primaryButtonText}>{busy ? 'Please wait…' : pushToken ? 'Register device again' : 'Enable incident notifications'}</Text>
-        </Pressable>
-        <Pressable accessibilityRole="button" disabled={busy || !sessionRestored || !pushToken} onPress={sendTestIncident} style={[styles.secondaryButton, (busy || !sessionRestored || !pushToken) && styles.disabledButton]}>
-          <Text style={styles.secondaryButtonText}>Send test incident to this device</Text>
-        </Pressable>
-        <View style={styles.employeeLinkCard}>
-          <Text style={styles.cardTitle}>Link company employee account</Text>
-          <Text style={styles.body}>This associates the phone with your employee account so Bouncer can retrieve your active incident instructions and record your acknowledgement.</Text>
-          <Text style={styles.body}>Local test only: use a synthetic Supabase account. The local development connection uses HTTP and must not carry a real company password.</Text>
+        <View style={styles.setupCard}>
+          <Text accessibilityRole="header" style={styles.incidentSectionTitle}>Employee account</Text>
+          <Text accessibilityLiveRegion="polite" style={styles.body}>{companyDeviceStatus}</Text>
           {!companyEmployeeLinked ? <>
-            <TextInput accessibilityLabel="Employee work email" autoCapitalize="none" autoComplete="email" autoCorrect={false} editable={!busy} keyboardType="email-address" onChangeText={setEmployeeEmail} placeholder="Employee work email" style={styles.input} value={employeeEmail} />
-            <TextInput accessibilityLabel="Employee password" autoCapitalize="none" autoComplete="password" editable={!busy} onChangeText={setEmployeePassword} placeholder="Employee password" secureTextEntry style={styles.input} value={employeePassword} />
+            {!pushToken && <Text style={styles.body}>Enable notifications before linking this phone.</Text>}
+            {useLocalDemo && <Text style={styles.body}>Use a synthetic test account on this development connection.</Text>}
+            <View style={styles.setupField}>
+              <Text style={styles.fieldLabel}>Work email</Text>
+              <TextInput accessibilityLabel="Employee work email" autoCapitalize="none" autoComplete="email" autoCorrect={false} editable={!busy} keyboardType="email-address" onChangeText={setEmployeeEmail} style={styles.input} value={employeeEmail} />
+            </View>
+            <View style={styles.setupField}>
+              <Text style={styles.fieldLabel}>Password</Text>
+              <TextInput accessibilityLabel="Employee password" autoCapitalize="none" autoComplete="current-password" autoCorrect={false} spellCheck={false} editable={!busy} onChangeText={setEmployeePassword} secureTextEntry style={[styles.input, styles.password]} value={employeePassword} />
+            </View>
             <Pressable accessibilityRole="button" disabled={busy || !sessionRestored || !pushToken} onPress={linkCompanyEmployee} style={[styles.secondaryButton, (busy || !sessionRestored || !pushToken) && styles.disabledButton]}>
               <Text style={styles.secondaryButtonText}>Sign in and link phone</Text>
             </Pressable>
           </> : <Pressable accessibilityRole="button" disabled={busy || !pushToken} onPress={unlinkCompanyEmployee} style={[styles.secondaryButton, (busy || !pushToken) && styles.disabledButton]}>
             <Text style={styles.secondaryButtonText}>Sign out and unlink this phone</Text>
           </Pressable>}
-          <Text accessibilityRole="text" style={styles.body}>{companyDeviceStatus}</Text>
         </View>
-        <Text style={styles.footerNote}>The development server must be running on this computer and reachable over the same Wi‑Fi network. This local prototype is not authenticated or suitable for production.</Text>
+        {useLocalDemo && <View style={styles.setupCard}>
+          <Text accessibilityRole="header" style={styles.incidentSectionTitle}>Development tools</Text>
+          <Pressable accessibilityRole="button" disabled={busy || !sessionRestored || !pushToken} onPress={sendTestIncident} style={[styles.secondaryButton, (busy || !sessionRestored || !pushToken) && styles.disabledButton]}>
+            <Text style={styles.secondaryButtonText}>Send test incident to this device</Text>
+          </Pressable>
+        </View>}
+      </>
+  );
+
+  const managerTools = <ManagerDeclaration key={`manager:${normalizedApiUrl}`} apiUrl={normalizedApiUrl} onIncidentEnded={refreshActiveIncident} />;
+  const employeeView = <Fragment key="employee">{employeeContent}</Fragment>;
+  const prioritizeIncident = choosingIncident || Boolean(incident) || !activeIncidentChecked;
+  const homeHeading = <Text key="home-heading" accessibilityRole="header" style={styles.title}>Bouncer</Text>;
+  return (
+    <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : 'height'} style={styles.container}>
+      <StatusBar style="dark" />
+      <ScrollView ref={incidentScroll} keyboardShouldPersistTaps="handled" contentContainerStyle={styles.content}>
+        {prioritizeIncident ? [employeeView, managerTools] : [homeHeading, managerTools, employeeView]}
       </ScrollView>
-    </View>
+    </KeyboardAvoidingView>
   );
 }
 
@@ -935,6 +1044,8 @@ function describeSafeReportReason(reason?: string): string {
     case 'location_stale': return 'The location reading was too old. Try the check again or tell management.';
     case 'outside_assembly_area': return 'The location check places you outside the assembly area. Continue to the assembly point and try again.';
     case 'location_uncertain': return 'The location reading is too uncertain to confirm the assembly area. Stay with the group and tell management.';
+    case 'outside_or_uncertain': return 'The fix and its accuracy could not confirm you are inside the assembly area. Try again at the assembly point or tell management.';
+    case 'manager_outcome_recorded': return 'Management has already recorded an accountability outcome for you.';
     case 'acknowledgement_required': return 'Open and acknowledge the incident before reporting at the assembly point.';
     case 'incident_not_active': return 'This incident is no longer active.';
     default: return 'Your location could not confirm the assembly point. Stay with the group and tell management.';
@@ -943,10 +1054,13 @@ function describeSafeReportReason(reason?: string): string {
 
 const styles = StyleSheet.create({
   container: { backgroundColor: '#f5f7fa', flex: 1 },
-  content: { alignSelf: 'center', flexGrow: 1, justifyContent: 'center', maxWidth: 480, padding: 24, width: '100%' },
+  content: { alignSelf: 'center', flexGrow: 1, maxWidth: 480, paddingHorizontal: 20, paddingVertical: 24, width: '100%' },
+  incidentHeader: { backgroundColor: '#38221e', borderRadius: 18, marginBottom: 12, padding: 20 },
+  incidentKicker: { color: '#ffd2c5', fontSize: 14, fontWeight: '700', marginBottom: 6 },
+  incidentTitle: { color: '#ffffff', fontSize: 30, fontWeight: '800' },
+  incidentSectionTitle: { color: '#14283f', fontSize: 19, fontWeight: '700', marginBottom: 7 },
   eyebrow: { color: '#58708b', fontSize: 12, fontWeight: '700', letterSpacing: 1.4, marginBottom: 10 },
   title: { color: '#14283f', fontSize: 38, fontWeight: '700', marginBottom: 10 },
-  description: { color: '#52677c', fontSize: 16, lineHeight: 24, marginBottom: 24 },
   readyCard: { alignItems: 'center', backgroundColor: '#ffffff', borderColor: '#e1e8ef', borderRadius: 16, borderWidth: 1, flexDirection: 'row', marginBottom: 18, padding: 18 },
   resolvedCard: { backgroundColor: '#e1f3e9', borderRadius: 12, marginBottom: 18, padding: 14 },
   resolvedText: { color: '#17603d', fontSize: 15, fontWeight: '600' },
@@ -962,12 +1076,15 @@ const styles = StyleSheet.create({
   secondaryButton: { alignItems: 'center', backgroundColor: '#e4eef5', borderRadius: 12, marginTop: 10, paddingHorizontal: 18, paddingVertical: 16 },
   secondaryButtonText: { color: '#176083', fontSize: 16, fontWeight: '700' },
   disabledButton: { opacity: 0.5 },
-  footerNote: { color: '#687c90', fontSize: 13, lineHeight: 20, marginTop: 18 },
-  employeeLinkCard: { backgroundColor: '#ffffff', borderColor: '#e1e8ef', borderRadius: 16, borderWidth: 1, gap: 10, marginTop: 24, padding: 18 },
+  setupCard: { backgroundColor: '#ffffff', borderColor: '#dbe4eb', borderRadius: 16, borderWidth: 1, gap: 8, marginTop: 14, padding: 16 },
+  setupField: { gap: 5, marginTop: 6 },
+  fieldLabel: { color: '#14283f', fontSize: 14, fontWeight: '600' },
   input: { backgroundColor: '#ffffff', borderColor: '#d7e0e9', borderRadius: 10, borderWidth: 1, color: '#14283f', fontSize: 15, padding: 12 },
-  protocolCard: { backgroundColor: '#ffffff', borderColor: '#e1e8ef', borderRadius: 16, borderWidth: 1, marginBottom: 16, padding: 18 },
+  password: { fontFamily: 'System', fontSize: 16 },
+  protocolCard: { backgroundColor: '#ffffff', borderColor: '#dfc5be', borderRadius: 16, borderWidth: 1, marginBottom: 12, padding: 18 },
+  protocolText: { color: '#14283f', fontSize: 19, lineHeight: 28, fontWeight: '500' },
+  protocolVersion: { color: '#52677c', fontSize: 13, marginTop: 12 },
   sectionLabel: { color: '#58708b', fontSize: 11, fontWeight: '700', letterSpacing: 1.1, marginBottom: 10 },
-  protocolTitle: { color: '#14283f', fontSize: 17, fontWeight: '600', marginBottom: 8 },
   locationCard: { backgroundColor: '#ffffff', borderColor: '#e1e8ef', borderRadius: 16, borderWidth: 1, marginBottom: 20, padding: 18 },
   safeCard: { backgroundColor: '#ffffff', borderColor: '#c9dbe8', borderRadius: 16, borderWidth: 1, marginBottom: 20, padding: 18 },
   safeButton: { alignItems: 'center', backgroundColor: '#176c9c', borderRadius: 12, marginTop: 16, paddingHorizontal: 18, paddingVertical: 16 },

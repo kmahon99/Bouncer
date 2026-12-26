@@ -70,17 +70,19 @@ let incidentStatusKnown = false;
 let pendingDeclarationReview = null;
 
 try {
-  const configResponse = await fetch('/api/admin/config', { cache: 'no-store' });
+  const configUrl = document.querySelector('meta[name="bouncer-admin-config"]')?.content ?? '/api/admin/config';
+  const configResponse = await fetch(configUrl, { cache: 'no-store' });
+  if (!configResponse.ok) throw new Error('Configuration request failed.');
   const config = await configResponse.json();
   if (!config.enabled) {
-    status.textContent = 'Administrator sign-in is not configured. Set SUPABASE_URL and SUPABASE_PUBLISHABLE_KEY (or SUPABASE_ANON_KEY) in the server environment, then restart the local server.';
+    status.textContent = 'Administrator sign-in is not configured for this site.';
   } else {
     client = createSupabaseManagerClient({ url: config.url, publicKey: config.publicKey });
     status.textContent = 'Sign in with an account that has administrator access. The session stays in memory and ends when this page is reloaded.';
     form.hidden = false;
   }
 } catch {
-  status.textContent = 'Could not load sign-in configuration from the local server.';
+  status.textContent = 'Could not load administrator sign-in configuration.';
 }
 
 form.addEventListener('submit', async (event) => {
@@ -264,15 +266,20 @@ incidentRosterFilter.addEventListener('change', () => {
 
 setInterval(async () => {
   const option = incidentSelect.selectedOptions[0];
-  if (document.hidden || automaticRefreshRunning || incidentRefresh.disabled ||
+  const viewingActive = option?.dataset.status === 'active';
+  if (!client || !incidentStatusKnown || document.hidden || automaticRefreshRunning || incidentRefresh.disabled ||
       accountabilityDialog.open || accountabilitySave.disabled || declarationDialog.open || declarationConfirm.disabled ||
-      endIncidentDialog.open || endIncidentSubmit.disabled || option?.dataset.status !== 'active') return;
+      endIncidentDialog.open || endIncidentSubmit.disabled || (!viewingActive && activeSupabaseIncidentExists)) return;
   const workplaceId = document.querySelector('#admin-site-select').value;
   automaticRefreshRunning = true;
   try {
     const incidents = await client.loadSiteIncidents(workplaceId);
-    if (incidentSelect.selectedOptions[0] !== option || accountabilityDialog.open || accountabilitySave.disabled) return;
-    if (incidents.find((incident) => incident.id === option.value)?.status !== 'active') {
+    if (document.querySelector('#admin-site-select').value !== workplaceId ||
+        incidentSelect.selectedOptions[0] !== option || accountabilityDialog.open || accountabilitySave.disabled ||
+        declarationDialog.open || endIncidentDialog.open) return;
+    if (!viewingActive) {
+      if (incidents.some((incident) => incident.status === 'active')) await refreshSiteIncidents(workplaceId);
+    } else if (incidents.find((incident) => incident.id === option.value)?.status !== 'active') {
       await refreshSiteIncidents(workplaceId);
     } else {
       await refreshIncidentRoster(workplaceId, option.value, { background: true });
@@ -649,6 +656,7 @@ function renderIncidentAudit(events) {
   incidentAuditEvents.replaceChildren();
   const labels = {
     incident_declared: 'Incident declared', employee_acknowledged: 'Employee acknowledged',
+    employee_reported_safe: 'Employee reported safe',
     manager_accountability_recorded: 'Manager outcome recorded', incident_resolved: 'Incident resolved',
     incident_aborted: 'Incident aborted',
     notification_queued: 'Queued', notification_provider_accepted: 'Expo accepted (phone receipt unknown)',
@@ -673,6 +681,18 @@ function renderIncidentAudit(events) {
       event.attempt ? `Attempt ${event.attempt}` : null,
     ].filter(Boolean).join(' · ');
     item.append(title, attribution);
+    if (event.evidence) {
+      const { capturedAt, accuracyMeters, assemblyAreaIndex, validationRule, result } = event.evidence;
+      const evidence = document.createElement('div');
+      evidence.textContent = [
+        result === 'inside' ? 'Assembly-area check passed' : null,
+        capturedAt ? `Fix captured ${formatEnrollmentTime(capturedAt)}` : null,
+        accuracyMeters !== null ? `Accuracy ±${accuracyMeters} m` : null,
+        assemblyAreaIndex !== null ? `Saved assembly area ${Number(assemblyAreaIndex) + 1}` : null,
+        validationRule ? `Rule ${validationRule}` : null,
+      ].filter(Boolean).join(' · ');
+      item.append(evidence);
+    }
     if (event.type === 'manager_accountability_recorded') {
       const transition = document.createElement('div');
       transition.textContent = `${accountabilityLabels[event.previous] ?? 'Previous outcome unknown'} → ${accountabilityLabels[event.outcome] ?? 'Outcome unknown'}`;
@@ -726,13 +746,49 @@ document.querySelector('#policy-type').addEventListener('change', () => {
   populatePolicyFields(selected);
 });
 
+document.querySelector('#policy-use-current-location').addEventListener('click', () => {
+  const button = document.querySelector('#policy-use-current-location');
+  const status = document.querySelector('#policy-location-status');
+  const siteSelect = document.querySelector('#admin-site-select');
+  const policySelect = document.querySelector('#policy-type');
+  const latitude = document.querySelector('#policy-assembly-latitude');
+  const longitude = document.querySelector('#policy-assembly-longitude');
+  const siteId = siteSelect.value;
+  const policyId = policySelect.value;
+  const context = managerContext;
+  if (!policyId || !context?.sites.some((site) => site.id === siteId && site.canPublishPolicy)) return;
+  if (!navigator.geolocation) {
+    status.textContent = 'Browser location is unavailable. Enter the assembly coordinates manually.';
+    return;
+  }
+  const originalLatitude = latitude.value;
+  const originalLongitude = longitude.value;
+  const stillEditing = () => managerContext === context && siteSelect.value === siteId && policySelect.value === policyId;
+  button.disabled = true;
+  status.textContent = 'Requesting this browser’s location…';
+  navigator.geolocation.getCurrentPosition(({ coords }) => {
+    button.disabled = false;
+    if (!stillEditing()) return;
+    if (latitude.value !== originalLatitude || longitude.value !== originalLongitude) {
+      status.textContent = 'Kept the coordinates you entered while the location request was running.';
+      return;
+    }
+    latitude.value = String(coords.latitude);
+    longitude.value = String(coords.longitude);
+    status.textContent = `Draft coordinates filled from this browser (accuracy ±${Math.round(coords.accuracy)} m). Verify the point and set its radius before publishing.`;
+  }, () => {
+    button.disabled = false;
+    if (stillEditing()) status.textContent = 'Could not read browser location. Enter the assembly coordinates manually.';
+  }, { enableHighAccuracy: true, maximumAge: 0, timeout: 15000 });
+});
+
 document.querySelector('#publish-policy').addEventListener('click', async () => {
   const siteId = document.querySelector('#admin-site-select').value;
   const incidentTypeId = document.querySelector('#policy-type').value;
   const instructions = document.querySelector('#policy-instructions').value.trim();
   const name = document.querySelector('#assembly-name').value.trim();
-  const latitude = Number(document.querySelector('#policy-assembly-latitude').value);
-  const longitude = Number(document.querySelector('#policy-assembly-longitude').value);
+  const latitude = document.querySelector('#policy-assembly-latitude').valueAsNumber;
+  const longitude = document.querySelector('#policy-assembly-longitude').valueAsNumber;
   const radiusMeters = Number(document.querySelector('#policy-assembly-radius').value);
   const policyStatus = document.querySelector('#policy-status');
   if (!siteId || !incidentTypeId || !instructions || !name || !Number.isFinite(latitude) ||
@@ -917,6 +973,7 @@ function renderSitePolicy(workplaceId, policies) {
   const typeSelect = document.querySelector('#policy-type');
   const summary = document.querySelector('#published-policy-summary');
   typeSelect.replaceChildren();
+  document.querySelector('#policy-location-status').textContent = '';
   summary.textContent = '';
   if (!site) {
     policyStatus.textContent = 'Select an assigned workplace to view its published policy.';
@@ -948,6 +1005,7 @@ function renderSitePolicy(workplaceId, policies) {
 }
 
 function populatePolicyFields(policy) {
+  document.querySelector('#policy-location-status').textContent = '';
   const version = policy?.publishedVersion;
   document.querySelector('#policy-instructions').value = version?.instructions ?? '';
   const assembly = version?.assemblyPoints?.[0];

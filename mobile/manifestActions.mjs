@@ -1,9 +1,25 @@
 export function canManagerMarkSafe(employee) {
+  if (employee?.accountabilityStatus) {
+    return !['safe', 'employee_reported_safe', 'manager_marked_safe'].includes(employee.accountabilityStatus);
+  }
   return employee?.safetyReport?.status !== 'employee_reported_safe' &&
     employee?.managerSafety?.status !== 'manager_marked_safe';
 }
 
 const recordedOutcomes = new Set(['safe', 'employee_reported_safe', 'manager_marked_safe', 'manager_exception']);
+
+export function canManagerRecordException(employee) {
+  return !recordedOutcomes.has(employee.accountabilityStatus);
+}
+
+/** @template {{accountabilityStatus: string, responseStatus: string}} Employee @param {Employee[]} roster */
+export function groupIncidentRoster(roster) {
+  return {
+    followUp: roster.filter(canManagerRecordException),
+    recorded: roster.filter((row) => !canManagerRecordException(row)),
+    acknowledgedCount: roster.filter((row) => row.responseStatus === 'acknowledged').length,
+  };
+}
 
 export function filterIncidentRoster(roster, filter) {
   switch (filter) {

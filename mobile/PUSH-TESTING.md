@@ -126,6 +126,8 @@ The app stores the employee session with Expo SecureStore. If sign-in succeeds b
 
 ## Publish the Demo Office fire procedure
 
+For repeatable rehearsal setup on the local Docker stack, see [Demo Office setup and cleanup](../supabase/README.md#local-demo-office-rehearsal).
+
 Policy publication is restricted to the designated policy owner; site administrator membership by itself is not enough. For this local test, use a separate synthetic publisher account.
 
 1. Create a second synthetic Auth user in Studio. Copy its UID and the UID of the existing site administrator from **Authentication → Users**.
@@ -201,3 +203,8 @@ This demo roster uses placeholder identities (`Employee 001`, etc.). The first r
 The linked Android employee session now checks for active Supabase incidents when Bouncer opens or returns to the foreground. If one is active, the app displays its server-stored title and instructions and waits for the employee to select **Acknowledge and take action**. It re-registers the saved phone token on startup so older local sessions also retain the installation ID required for phone-bound acknowledgement. If more than one incident is active for the employee, Bouncer presents each for an explicit choice.
 
 The [Supabase push worker and synthetic lifecycle exercise](../supabase/README.md#automatic-incident-push-worker) cover initial alerts and end notices. The authenticated manager UI supports declaration, roster review, manual accountability, audit history, and reason-required resolve/abort. Location reports and **Report safe** still use the separate local prototype.
+## Hosted Android demo
+
+The EAS `demo` build profile produces an installable Android APK. Set `EXPO_PUBLIC_SUPABASE_URL` to the HTTPS URL of the dedicated synthetic demo project and `EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY` to its publishable key in the EAS preview environment. From `mobile/`, build with `npx.cmd eas-cli@latest build --platform android --profile demo`. Keep the worker service-role key and Expo access token in the worker environment.
+
+The demo build uses the hosted project for employee and manager sign-in, employee device registration, incident lookup and acknowledgement, and manager actions. Test on another network by installing the APK, enabling notifications, linking the synthetic employee, declaring from **Incident management**, and verifying that the phone receives, acknowledges, and clears the drill. This requires the hosted project and worker to be running.

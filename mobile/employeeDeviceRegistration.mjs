@@ -1,7 +1,7 @@
 const SESSION_KEY = 'bouncer.employee-session.v1';
 const REFRESH_EARLY_MS = 60_000;
 
-export function createEmployeeDeviceRegistrar({ url, publicKey, sessionStore, fetchImpl = fetch, now = Date.now }) {
+export function createEmployeeDeviceRegistrar({ url, publicKey, sessionStore, fetchImpl = fetch, now = Date.now, sessionKey = SESSION_KEY }) {
   const baseUrl = String(url ?? '').replace(/\/+$/, '');
   if (!baseUrl || typeof publicKey !== 'string' ||
       !(publicKey.startsWith('sb_publishable_') || isAnonKey(publicKey))) {
@@ -50,18 +50,18 @@ export function createEmployeeDeviceRegistrar({ url, publicKey, sessionStore, fe
   }
 
   async function saveSession() {
-    await sessionStore.setItemAsync(SESSION_KEY, JSON.stringify({ ...session, deviceInstallationId }));
+    await sessionStore.setItemAsync(sessionKey, JSON.stringify({ ...session, deviceInstallationId }));
   }
 
   async function clearSession() {
     session = null;
     deviceInstallationId = null;
-    await sessionStore.deleteItemAsync(SESSION_KEY);
+    await sessionStore.deleteItemAsync(sessionKey);
   }
 
   return {
     async loadSession() {
-      const saved = await sessionStore.getItemAsync(SESSION_KEY);
+      const saved = await sessionStore.getItemAsync(sessionKey);
       if (!saved) return null;
       try {
         const parsed = JSON.parse(saved);
@@ -129,6 +129,25 @@ export function createEmployeeDeviceRegistrar({ url, publicKey, sessionStore, fe
         method: 'POST', authenticated: true, body: {},
       });
       if (!Array.isArray(result)) throw new Error('The active incident response was invalid.');
+      return result;
+    },
+
+    /** @param {{latitude: number, longitude: number, accuracyMeters: number, capturedAt: string}} fix */
+    async reportSafe(incidentId, fix) {
+      if (!deviceInstallationId) throw new Error('Register this phone before reporting safe.');
+      const result = await request('/rest/v1/rpc/report_my_incident_safe', {
+        method: 'POST',
+        authenticated: true,
+        body: {
+          p_incident_id: incidentId,
+          p_device_installation_id: deviceInstallationId,
+          p_latitude: fix.latitude,
+          p_longitude: fix.longitude,
+          p_accuracy_meters: fix.accuracyMeters,
+          p_captured_at: fix.capturedAt,
+        },
+      });
+      if (typeof result?.status !== 'string') throw new Error('Bouncer could not confirm the report.');
       return result;
     },
 

@@ -1,6 +1,6 @@
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(34);
+select plan(41);
 create temporary table test_incident_ids (id uuid);
 create temporary table claimed_deliveries (
   delivery_id uuid, expo_push_token text, incident_id uuid,
@@ -176,7 +176,38 @@ select is((select count(*)::integer from public.claim_queued_incident_push_deliv
   where incident_id = (select id from pg_temp.test_incident_ids)
     and notification_kind = 'incident' and incident_status = 'active'), 2,
   'the worker claims initial alerts for the new active incident');
+select is((select count(*)::integer from public.claim_queued_incident_push_deliveries()), 0,
+  'the worker does not claim reminders immediately after the first alert');
 reset role;
+
+update public.push_deliveries
+set state = 'provider_accepted', lease_expires_at = null, attempted_at = now() - interval '31 seconds'
+where incident_id = (select id from pg_temp.test_incident_ids) and notification_kind = 'incident';
+set local role service_role;
+select is((select count(*)::integer from public.claim_queued_incident_push_deliveries()
+  where incident_id = (select id from pg_temp.test_incident_ids)), 2,
+  'due follow-ups are claimed for unacknowledged phones');
+select is((select count(*)::integer from public.claim_queued_incident_push_deliveries()), 0,
+  'claiming again does not duplicate the first follow-up');
+reset role;
+
+savepoint before_second_reminder;
+update public.push_deliveries
+set state = 'provider_accepted', lease_expires_at = null, attempted_at = now() - interval '61 seconds'
+where incident_id = (select id from pg_temp.test_incident_ids) and attempt_number = 2;
+set local role service_role;
+select is((select count(*)::integer from public.claim_queued_incident_push_deliveries()
+  where incident_id = (select id from pg_temp.test_incident_ids)), 2,
+  'employees who still have not acknowledged receive a second follow-up');
+reset role;
+update public.push_deliveries
+set state = 'provider_accepted', lease_expires_at = null, attempted_at = now() - interval '10 minutes'
+where incident_id = (select id from pg_temp.test_incident_ids) and attempt_number = 3;
+set local role service_role;
+select is((select count(*)::integer from public.claim_queued_incident_push_deliveries()), 0,
+  'two follow-ups is the maximum');
+reset role;
+rollback to savepoint before_second_reminder;
 
 select set_config('request.jwt.claim.sub', 'd4000000-0000-4000-8000-000000000002', true);
 set local role authenticated;
@@ -193,6 +224,15 @@ select is((select count(*)::integer from public.location_observations l
   where r.incident_id = (select id from pg_temp.test_incident_ids)), 0,
   'acknowledgement records no location observation');
 
+update public.push_deliveries
+set state = 'provider_accepted', lease_expires_at = null, attempted_at = now() - interval '61 seconds'
+where incident_id = (select id from pg_temp.test_incident_ids) and attempt_number = 2;
+set local role service_role;
+select is((select count(*)::integer from public.claim_queued_incident_push_deliveries()
+  where incident_id = (select id from pg_temp.test_incident_ids)), 0,
+  'employee acknowledgement suppresses the next follow-up on all of their phones');
+reset role;
+
 select set_config('request.jwt.claim.sub', 'd4000000-0000-4000-8000-000000000001', true);
 set local role authenticated;
 select is(public.record_manager_accountability(
@@ -208,6 +248,8 @@ select is((select count(*)::integer from public.claim_queued_incident_push_deliv
   where incident_id = (select id from pg_temp.test_incident_ids)
     and notification_kind = 'resolution' and incident_status = 'resolved'), 2,
   'the automatic worker claims the resolved notice for each eligible phone');
+select is((select count(*)::integer from public.claim_queued_incident_push_deliveries()), 0,
+  'a resolved incident never claims additional alerts');
 reset role;
 
 select set_config('request.jwt.claim.sub', 'd4000000-0000-4000-8000-000000000002', true);

@@ -1,6 +1,21 @@
 export const INCIDENT_API_URL_KEY = 'bouncer.incident.apiUrl';
 export const INCIDENT_PUSH_TOKEN_KEY = 'bouncer.incident.pushToken';
 
+/** @template T @param {Promise<T>} operation */
+export async function withIncidentCheckDeadline(operation, timeoutMs = 8_000) {
+  let timer;
+  try {
+    return await Promise.race([
+      operation,
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error('Bouncer did not respond in time.')), timeoutMs);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export function normalizeApiUrl(value) {
   return typeof value === 'string' ? value.trim().replace(/\/+$/, '') : '';
 }
@@ -64,14 +79,15 @@ export async function getActiveIncident({ apiUrl, device, fetchImpl = globalThis
 /**
  * @template Incident, LocalResult
  * @param {(() => Promise<Incident[]>) | null} loadAuthenticated
- * @param {() => Promise<LocalResult>} loadLocal
+ * @param {(() => Promise<LocalResult>) | null} loadLocal
  * @returns {Promise<{ source: 'supabase', incidents: Incident[] } | { source: 'local', result: LocalResult }>}
  */
 export async function loadActiveIncidentForSession(loadAuthenticated, loadLocal) {
   if (loadAuthenticated) {
     const incidents = await loadAuthenticated();
-    if (incidents.length) return { source: 'supabase', incidents };
+    if (incidents.length || !loadLocal) return { source: 'supabase', incidents };
   }
+  if (!loadLocal) return { source: 'supabase', incidents: [] };
   return { source: 'local', result: await loadLocal() };
 }
 

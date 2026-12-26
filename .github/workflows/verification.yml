@@ -1,0 +1,85 @@
+name: Verification
+
+on:
+  pull_request:
+  push:
+    branches: [main, 'codex/ci-*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  mobile:
+    name: Android and admin portal
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: mobile/package-lock.json
+      - run: npm ci --prefix mobile
+      - name: JavaScript tests
+        run: node --test mobile/*.test.mjs supabase/check-demo-rehearsal.test.mjs supabase/functions/_shared/workstationCheckIn.test.mjs
+      - name: TypeScript and lint
+        working-directory: mobile
+        run: |
+          npx --no-install tsc --noEmit
+          npm run lint
+      - name: Build the standalone admin portal
+        env:
+          SUPABASE_URL: https://demo.example.test
+          SUPABASE_PUBLISHABLE_KEY: sb_publishable_ci_fixture
+        run: node mobile/buildAdmin.mjs
+      - name: Export the Android release bundle
+        working-directory: mobile
+        env:
+          EXPO_OFFLINE: '1'
+          EXPO_PUBLIC_SUPABASE_URL: https://demo.example.test
+          EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY: sb_publishable_ci_fixture
+        run: npx --no-install expo export --platform android --output-dir dist/android --max-workers 2
+
+  database:
+    name: Supabase database
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: supabase/setup-cli@v1
+        with:
+          version: latest
+      - name: Apply migrations to the local CI database
+        run: supabase db start
+      - name: Run pgTAP suites
+        run: supabase test db
+
+  windows:
+    name: Windows agent and control service
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: |
+            8.0.x
+            10.0.x
+      - name: Build the Windows agent
+        run: dotnet build Bouncer.Agent/Bouncer.csproj
+      - name: Build the control service
+        run: dotnet build Bouncer.Control/Bouncer.Control.csproj
+      - name: Windows agent tests
+        run: dotnet test tests/Bouncer.Agent.Tests/Bouncer.Agent.Tests.csproj --logger "trx;LogFileName=agent.trx" --results-directory TestResults
+      - name: Control service integration checks
+        run: ./tests/control-surface.security.tests.ps1
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-test-results
+          path: TestResults/*.trx

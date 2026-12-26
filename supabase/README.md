@@ -50,6 +50,42 @@ The organization/site domain and BOU-011 authorization foundation are defined in
 
 This schema is an initial design to validate, not a production security review. It needs migration application, RLS policy tests, and review before a hosted project contains employee data.
 
+## Local Demo Office rehearsal
+
+On a new synthetic stack, create three Auth users once in the local Studio UI. Use `bouncer-usb-admin@example.test` for the policy owner, `bouncer-usb-manager@example.test` for the site manager, and `bouncer-usb-employee@example.test` for the employee. With the seed loaded, run these commands from the repository root:
+
+```powershell
+.\supabase\demo-office.ps1 -Configure
+.\supabase\demo-office.ps1
+```
+
+Configuration links the employee and installs the Demo Office assignments. It can be repeated with the same users. Publish the synthetic fire procedure from the portal and link the physical phone from Android once. The status command shows the published version, linked phone count, and active drill ID without exposing credentials or push tokens.
+
+To clear an unfinished rehearsal, preview and then run the audited abort:
+
+```powershell
+.\supabase\demo-office.ps1 -AbortActiveDrill -WhatIf
+.\supabase\demo-office.ps1 -AbortActiveDrill
+```
+
+The abort uses the synthetic manager account and the regular incident RPC. The script uses the existing protected Windows manager credential when available and otherwise prompts for credentials. Audit history, policies, and device links remain available for the next rehearsal. Keep the push worker running to attempt the queued end notices.
+
+### Rehearse the full drill
+
+Run the automated baseline from the repository root with Docker running:
+
+```powershell
+node supabase/check-demo-rehearsal.mjs
+```
+
+The database fixtures run inside rollback-only transactions. The mobile tests use local fixtures and mock requests. The command works directly through Node, including on Windows setups that block PowerShell scripts.
+
+1. Start Metro, the admin server, and the push worker. Open the local admin portal and verify that Demo Office has a published policy, a linked Android phone, and no active drill.
+2. In Android **Incident management**, review and declare the drill. Confirm that the portal picks it up and the phone receives its alert. During one rehearsal, wait for the first follow-up before acting and check that the next follow-up stops after acknowledgement.
+3. Tap **Report safe** before **Acknowledge**. Confirm that the roster records acknowledgement even if the location check is declined or unsuccessful. In a separate accepted check, verify **Employee report recorded** on Android and the corresponding evidence in the portal audit.
+4. Record reasoned manual outcomes for the other employees. Resolve from Android with explicit hazard clearance. Verify the portal audit and confirm Android returns to its home screen. To exercise a missed notice, stop the worker before resolution and reopen Android while the worker is still stopped.
+5. Start a second rehearsal from the same synthetic accounts and linked phone. The prior drill should remain in the audit history.
+
 ## Automatic incident push worker
 
 Apply the current migrations to the synthetic local stack with `npx.cmd supabase migration up`. Start the worker from the repository root in a server-side terminal with `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, and `EXPO_ACCESS_TOKEN` set in its environment:
@@ -59,6 +95,8 @@ node supabase/run-incident-push-worker.mjs
 ```
 
 The worker checks the outbox every five seconds while running. The service-only claim RPC takes no client-supplied incident or recipient IDs. It leases up to 100 eligible rows per batch and checks incident state and active phone eligibility before claiming. The existing sender records Expo ticket outcomes. If a sending lease expires, the worker audits the outcome as unknown. A terminal transition stops unclaimed alerts, while an alert already in flight can still arrive. The phone checks the authenticated active incident before displaying instructions. There is no receipt polling or automatic resend of uncertain sends.
+
+Migration `20261216000100_authenticated_incident_push_reminders` adds two distinct follow-up alert attempts for employees who have yet to acknowledge. The worker can claim them 30 seconds after the initial attempt and 60 seconds after the first follow-up, once the preceding attempt has a recorded outcome. Acknowledgement suppresses subsequent claims across the employee's phones. Terminal incidents stop further alert claims. Worker polling and connectivity affect timing.
 
 For a synthetic Android exercise, first [link one employee phone and publish the Demo Office policy](../mobile/PUSH-TESTING.md), then sign in to `/admin` as an assigned site administrator. The Supabase incident panel shows the latest incidents and offers a reviewed declaration flow. Confirm the site, policy version, instructions, and assembly areas before declaring. The backend transaction queues phone alerts; keep the server-side worker running if testing provider dispatch. Verify the phone receives and acknowledges the incident, then inspect the admin roster and audit history. The roster starts as accountability scope, not proof that every employee is physically on site.
 

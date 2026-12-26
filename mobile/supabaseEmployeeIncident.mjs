@@ -27,6 +27,8 @@ export function normalizeEmployeeIncident(record) {
     assemblyArea,
     source: /** @type {'supabase'} */ ('supabase'),
     acknowledgedAt: typeof record.acknowledgedAt === 'string' ? record.acknowledgedAt : null,
+    ...(Number.isInteger(record.policyVersion) && record.policyVersion > 0 ? { policyVersion: record.policyVersion } : {}),
+    ...(typeof record.employeeReportedSafeAt === 'string' ? { employeeReportedSafeAt: record.employeeReportedSafeAt } : {}),
   };
 }
 
@@ -38,4 +40,14 @@ export function normalizeEmployeeIncidents(records) {
 export function getSupabaseTerminalAction(data) {
   if (data?.source !== 'supabase') return null;
   return data.action === 'resolved' || data.action === 'aborted' ? data.action : null;
+}
+
+/**
+ * @template Permission
+ * @param {{acknowledged: boolean, acknowledge: () => Promise<boolean>, isCurrent: () => boolean,
+ * requestPermission: () => Promise<Permission>}} options
+ */
+export async function requestReportSafePermission({ acknowledged, acknowledge, isCurrent, requestPermission }) {
+  if (!isCurrent() || (!acknowledged && !await acknowledge()) || !isCurrent()) return null;
+  return requestPermission();
 }

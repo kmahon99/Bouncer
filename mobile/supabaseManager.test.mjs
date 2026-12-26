@@ -19,6 +19,28 @@ function response(status, body) {
   return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
 }
 
+test('restores a mobile manager session for the same project and removes it on sign-out', async () => {
+  let stored = null;
+  const sessionStore = {
+    getItemAsync: async () => stored,
+    setItemAsync: async (_key, value) => { stored = value; },
+    deleteItemAsync: async () => { stored = null; },
+  };
+  const fetchImpl = async (url) => {
+    if (String(url).includes('/logout?scope=local')) return response(200, {});
+    return response(200, { access_token: 'access', refresh_token: 'refresh', expires_in: 3600 });
+  };
+  const config = { ...publicConfig, sessionStore, fetchImpl };
+  await createSupabaseManagerClient(config).signIn({ email: 'manager@example.test', password: 'example-password' });
+  assert.ok(stored);
+  assert.equal(stored.includes('example-password'), false);
+  assert.equal(await createSupabaseManagerClient({ ...config, url: 'https://other.example.test' }).restoreSession(), false);
+  const reopened = createSupabaseManagerClient(config);
+  assert.equal(await reopened.restoreSession(), true);
+  await reopened.signOut();
+  assert.equal(stored, null);
+});
+
 test('sign-in sends credentials to Supabase Auth and loads only the caller assigned sites', async () => {
   const requests = [];
   const fetchImpl = async (url, options) => {
@@ -70,6 +92,10 @@ test('sign-in sends credentials to Supabase Auth and loads only the caller assig
           occurred_at: '2026-12-13T10:02:00Z', old_state: 'unconfirmed', new_state: 'manager_exception', reason: 'Warden reported off site.' },
         { ...event, workplace_id: 'site-other' },
         { ...event, event_type: 'location_observed' },
+        { ...event, event_type: 'employee_reported_safe', actor_user_id: 'employee-user',
+          employees: { full_name: 'Employee 001' }, occurred_at: '2026-12-13T10:01:30Z',
+          captured_at: '2026-12-13T10:01:29Z', accuracy_meters: '5', assembly_area_index: '0',
+          validation_rule: 'assembly_circle_v1', result: 'inside' },
         { ...event, event_type: 'notification_provider_accepted', delivery_id: 'end-notice',
           employees: { full_name: 'Employee 001' }, occurred_at: '2026-12-13T10:05:05Z' },
         { ...event, event_type: 'notification_queued', notification_kind: 'resolution', delivery_id: 'end-notice',
@@ -175,6 +201,11 @@ test('sign-in sends credentials to Supabase Auth and loads only the caller assig
   assert.equal(auditQuery.get('order'), 'occurred_at.desc,id.desc');
   assert.equal(auditQuery.get('incident_id'), 'eq.drill');
   assert.match(auditQuery.get('event_type'), /manager_accountability_recorded/);
+  assert.match(auditQuery.get('event_type'), /employee_reported_safe/);
+  assert.deepEqual(history.find((event) => event.type === 'employee_reported_safe')?.evidence, {
+    capturedAt: '2026-12-13T10:01:29Z', accuracyMeters: '5', assemblyAreaIndex: '0',
+    validationRule: 'assembly_circle_v1', result: 'inside',
+  });
   assert.doesNotMatch(auditQuery.get('select'), /(?:^|,)details(?:,|$)|location|device_installation_id/);
   assert.ok(requests.slice(1).every(({ options }) => options.headers.Authorization === 'Bearer access-token'));
 });

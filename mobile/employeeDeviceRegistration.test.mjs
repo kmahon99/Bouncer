@@ -107,6 +107,37 @@ test('does not register a device without an employee session', async () => {
   await assert.rejects(() => registrar.registerDevice({ expoPushToken: 'ExponentPushToken[test]', platform: 'android' }), /sign in/i);
 });
 
+test('Report safe sends a fresh fix only to the authenticated RPC and keeps it out of session storage', async () => {
+  const sessionStore = memoryStore();
+  const requests = [];
+  const registrar = createEmployeeDeviceRegistrar({
+    ...config, sessionStore,
+    fetchImpl: async (url, options) => {
+      requests.push({ url: String(url), options });
+      if (String(url).includes('grant_type=password')) return response(200, {
+        access_token: 'employee-access', refresh_token: 'employee-refresh', expires_in: 3600,
+        user: { id: 'employee-user', email: 'employee@example.test' },
+      });
+      if (String(url).includes('/rpc/register_employee_device')) return response(200, 'c9000000-0000-4000-8000-000000000001');
+      return response(200, { status: 'accepted', reportedAt: '2026-11-30T09:01:00Z' });
+    },
+  });
+  const id = 'c9000000-0000-4000-8000-000000000010';
+  const fix = { latitude: 51.50001, longitude: -0.10001, accuracyMeters: 5, capturedAt: '2026-11-30T09:00:59Z' };
+  await registrar.signIn({ email: 'employee@example.test', password: 'password' });
+  await assert.rejects(() => registrar.reportSafe(id, fix), /register this phone/i);
+  await registrar.registerDevice({ expoPushToken: 'ExponentPushToken[test-phone]', platform: 'android' });
+  const stored = await sessionStore.getItemAsync('bouncer.employee-session.v1');
+  assert.deepEqual(await registrar.reportSafe(id, fix), { status: 'accepted', reportedAt: '2026-11-30T09:01:00Z' });
+  assert.match(requests.at(-1).url, /\/rpc\/report_my_incident_safe$/);
+  assert.equal(requests.at(-1).options.headers.Authorization, 'Bearer employee-access');
+  assert.deepEqual(JSON.parse(requests.at(-1).options.body), {
+    p_incident_id: id, p_device_installation_id: 'c9000000-0000-4000-8000-000000000001',
+    p_latitude: 51.50001, p_longitude: -0.10001, p_accuracy_meters: 5, p_captured_at: fix.capturedAt,
+  });
+  assert.equal(await sessionStore.getItemAsync('bouncer.employee-session.v1'), stored);
+});
+
 test('rejects invalid push tokens and unsupported platforms before making a request', async () => {
   const requests = [];
   const registrar = createEmployeeDeviceRegistrar({

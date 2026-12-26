@@ -1,6 +1,24 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { normalizeEmployeeIncident, normalizeEmployeeIncidents } from './supabaseEmployeeIncident.mjs';
+import { normalizeEmployeeIncident, normalizeEmployeeIncidents, requestReportSafePermission } from './supabaseEmployeeIncident.mjs';
+
+test('Report safe confirms acknowledgement before asking for location permission', async () => {
+  const calls = [];
+  const options = {
+    acknowledged: false,
+    acknowledge: async () => { calls.push('acknowledge'); return true; },
+    isCurrent: () => true,
+    requestPermission: async () => { calls.push('location'); return { status: 'denied' }; },
+  };
+  assert.deepEqual(await requestReportSafePermission(options), { status: 'denied' });
+  assert.deepEqual(calls, ['acknowledge', 'location']);
+  calls.length = 0;
+  assert.equal(await requestReportSafePermission({ ...options, acknowledge: async () => false }), null);
+  assert.equal(await requestReportSafePermission({ ...options, acknowledged: true, isCurrent: () => false }), null);
+  assert.deepEqual(calls, []);
+  await requestReportSafePermission({ ...options, acknowledged: true });
+  assert.deepEqual(calls, ['location']);
+});
 
 test('recognizes only authenticated Supabase terminal notification actions', async () => {
   const { getSupabaseTerminalAction } = await import('./supabaseEmployeeIncident.mjs');
@@ -14,6 +32,7 @@ test('maps the employee-only active incident payload and first configured assemb
   const incident = normalizeEmployeeIncident({
     incidentId: 'incident-id', workplaceId: 'workplace-id', title: 'Fire evacuation',
     protocol: 'Use the east exit.',
+    policyVersion: 8,
     assemblyPoints: [{ name: 'Courtyard', latitude: 51.5, longitude: -0.1, radiusMeters: 25 }],
     acknowledgedAt: null,
   });
@@ -21,6 +40,7 @@ test('maps the employee-only active incident payload and first configured assemb
   assert.deepEqual(incident, {
     id: 'incident-id', workplaceId: 'workplace-id', title: 'Fire evacuation',
     protocol: 'Use the east exit.',
+    policyVersion: 8,
     assemblyArea: { name: 'Courtyard', latitude: 51.5, longitude: -0.1, radiusMeters: 25 },
     source: 'supabase', acknowledgedAt: null,
   });

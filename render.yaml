@@ -1,0 +1,18 @@
+services:
+  - type: worker
+    name: bouncer-demo-push
+    runtime: node
+    plan: starter
+    region: frankfurt
+    autoDeployTrigger: "off"
+    buildCommand: node --check supabase/run-incident-push-worker.mjs
+    startCommand: node supabase/run-incident-push-worker.mjs
+    envVars:
+      - key: NODE_VERSION
+        value: "~22.14.0"
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_SERVICE_ROLE_KEY
+        sync: false
+      - key: EXPO_ACCESS_TOKEN
+        sync: false
