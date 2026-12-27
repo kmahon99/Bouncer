@@ -302,6 +302,7 @@ test('accepts an invitation through the signed-in employee session without loadi
 
 test('loads a site roster only for an assigned site and intersects it with site employee associations', async () => {
   const requests = [];
+  let permissionColumnsAvailable = true;
   const client = createSupabaseManagerClient({
     ...publicConfig,
     fetchImpl: async (url) => {
@@ -327,10 +328,15 @@ test('loads a site roster only for an assigned site and intersects it with site 
         { employee_id: 'employee-1', status: 'account_linked' },
         { employee_id: 'employee-2', status: 'awaiting_acceptance', issued_at: '2026-12-11T10:00:00Z' },
       ]);
+      if (target.includes('/rest/v1/employees') && target.includes('notification_permission_granted') && !permissionColumnsAvailable) {
+        return response(400, { code: '42703', message: 'column device_installations.notification_permission_granted does not exist' });
+      }
       if (target.includes('/rest/v1/employees')) return response(200, [
         { id: 'employee-1', customer_id: 'customer-1', full_name: 'A. Employee', work_email: 'a@example.test', active: true,
           android_registrations: [{ active: true, last_seen_at: '2026-12-13T10:00:00Z',
-            notification_permission_granted: false, notification_permission_checked_at: '2026-12-13T11:00:00Z' }] },
+            ...(permissionColumnsAvailable ? {
+              notification_permission_granted: false, notification_permission_checked_at: '2026-12-13T11:00:00Z',
+            } : {}) }] },
         { id: 'employee-2', customer_id: 'customer-1', full_name: 'B. Employee', work_email: 'b@example.test', active: false,
           android_registrations: [{ active: false, last_seen_at: null, registered_at: '2026-12-11T10:00:00Z' }] },
         { id: 'employee-3', customer_id: 'customer-1', full_name: 'C. Employee', work_email: 'c@example.test', active: true, android_registrations: [] },
@@ -361,6 +367,10 @@ test('loads a site roster only for an assigned site and intersects it with site 
   assert.equal(phoneQuery.get('android_registrations.limit'), '1');
   assert.doesNotMatch(phoneQuery.get('select'), /token/);
   assert.match(requests.find((url) => url.includes('employee_workplaces')), /workplace_id=eq\.site-1/);
+  permissionColumnsAvailable = false;
+  const beforeMigration = await client.loadSiteEmployees('site-1');
+  assert.equal(beforeMigration[0].androidRegistration.status, 'active');
+  assert.equal(beforeMigration[0].androidRegistration.permission, null);
 
   const requestCount = requests.length;
   await assert.rejects(() => client.loadSiteEmployees('site-2'), /not assigned/i);

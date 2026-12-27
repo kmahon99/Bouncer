@@ -62,7 +62,8 @@ export function createSupabaseManagerClient({ url, publicKey, fetchImpl = fetch,
         : typeof payload?.message === 'string' ? payload.message
           : typeof payload?.error_description === 'string' ? payload.error_description
             : 'The request could not be completed.';
-      throw new Error(response.status === 401 ? 'Your session has expired. Please sign in again.' : message);
+      const error = new Error(response.status === 401 ? 'Your session has expired. Please sign in again.' : message);
+      throw Object.assign(error, { code: payload?.code });
     }
     return payload;
   }
@@ -398,8 +399,10 @@ export function createSupabaseManagerClient({ url, publicKey, fetchImpl = fetch,
         .map((row) => row.employee_id));
       if (employeeIds.size === 0) return [];
 
+      const employeeFields = 'id,customer_id,full_name,work_email,active';
+      const registrationFields = 'active,registered_at,last_seen_at';
       const employeeQuery = new URLSearchParams({
-        select: 'id,customer_id,full_name,work_email,active,android_registrations:device_installations(active,registered_at,last_seen_at,notification_permission_granted,notification_permission_checked_at)',
+        select: `${employeeFields},android_registrations:device_installations(${registrationFields},notification_permission_granted,notification_permission_checked_at)`,
         customer_id: `eq.${site.customerId}`,
         id: `in.(${[...employeeIds].join(',')})`,
         order: 'full_name.asc',
@@ -411,7 +414,11 @@ export function createSupabaseManagerClient({ url, publicKey, fetchImpl = fetch,
       });
       const onboardingQuery = new URLSearchParams({ p_workplace_id: site.id });
       const [employees, onboardingRows] = await Promise.all([
-        request(`/rest/v1/employees?${employeeQuery}`, { authenticated: true }),
+        request(`/rest/v1/employees?${employeeQuery}`, { authenticated: true }).catch((error) => {
+          if (error.code !== '42703' || !/notification_permission_(granted|checked_at)/.test(error.message)) throw error;
+          employeeQuery.set('select', `${employeeFields},android_registrations:device_installations(${registrationFields})`);
+          return request(`/rest/v1/employees?${employeeQuery}`, { authenticated: true });
+        }),
         request(`/rest/v1/rpc/get_workplace_employee_onboarding?${onboardingQuery}`, { authenticated: true })
           .catch(() => []),
       ]);
