@@ -74,6 +74,37 @@ test('loads only the signed-in employee active incident instructions through an 
   assert.equal(requests[1].options.headers.Authorization, 'Bearer employee-access');
 });
 
+test('reports only the linked phone permission and shares session refresh with the foreground incident check', async () => {
+  let now = 0;
+  let refreshes = 0;
+  const registrar = createEmployeeDeviceRegistrar({
+    ...config, sessionStore: memoryStore(), now: () => now,
+    fetchImpl: async (url, options) => {
+      const path = String(url);
+      if (path.includes('grant_type=password')) return response(200, {
+        access_token: 'employee-access', refresh_token: 'employee-refresh', expires_in: 3600,
+        user: { id: 'employee-user', email: 'employee@example.test' },
+      });
+      if (path.includes('grant_type=refresh_token')) {
+        refreshes += 1;
+        return response(200, { access_token: 'refreshed-access', refresh_token: 'new-refresh', expires_in: 3600 });
+      }
+      if (path.endsWith('/register_employee_device')) return response(200, 'linked-phone-id');
+      assert.equal(options.headers.Authorization, 'Bearer refreshed-access');
+      if (path.endsWith('/get_my_active_incidents')) return response(200, []);
+      assert.match(path, /\/rpc\/report_android_notification_permission$/);
+      assert.deepEqual(JSON.parse(options.body), { p_installation_id: 'linked-phone-id', p_granted: false });
+      return response(200, true);
+    },
+  });
+  await registrar.signIn({ email: 'employee@example.test', password: 'password' });
+  assert.equal(await registrar.reportNotificationPermission(false), false);
+  await registrar.registerDevice({ expoPushToken: 'ExponentPushToken[test-phone]', platform: 'android' });
+  now = 3_600_000;
+  assert.deepEqual(await Promise.all([registrar.getActiveIncidents(), registrar.reportNotificationPermission(false)]), [[], true]);
+  assert.equal(refreshes, 1);
+});
+
 test('acknowledges an active incident without requesting or submitting location', async () => {
   const requests = [];
   const registrar = createEmployeeDeviceRegistrar({

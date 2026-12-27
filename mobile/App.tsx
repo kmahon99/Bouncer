@@ -517,6 +517,35 @@ export default function App() {
     return () => subscription.remove();
   }, [refreshActiveIncident]);
 
+  useEffect(() => {
+    if (Platform.OS !== 'android' || !sessionRestored || !companyEmployeeLinked || !pushToken) return;
+    let cancelled = false;
+    let checking = false;
+    const report = async () => {
+      const registrar = employeeRegistrar.current;
+      if (!registrar || checking) return;
+      checking = true;
+      try {
+        const permission = await Notifications.getPermissionsAsync();
+        if (!cancelled && employeeRegistrar.current === registrar) {
+          await registrar.reportNotificationPermission(permission.granted);
+        }
+      } catch {
+        // Permission reporting is best effort and must not block incident access.
+      } finally {
+        checking = false;
+      }
+    };
+    if (AppState.currentState === 'active') void report();
+    const subscription = AppState.addEventListener('change', (state) => {
+      if (state === 'active') void report();
+    });
+    return () => {
+      cancelled = true;
+      subscription.remove();
+    };
+  }, [companyEmployeeLinked, pushToken, sessionRestored]);
+
   const registerForPush = async () => {
     if (useLocalDemo && !normalizedApiUrl) {
       setPushStatus('Enter the local server address first.');
@@ -966,6 +995,7 @@ export default function App() {
         <View style={styles.setupCard}>
           <Text accessibilityRole="header" style={styles.incidentSectionTitle}>Incident notifications</Text>
           <Text accessibilityLiveRegion="polite" style={styles.body}>{pushStatus}</Text>
+          {companyEmployeeLinked && <Text style={styles.body}>Your workplace can see the last notification permission this phone reported.</Text>}
           {useLocalDemo && <View style={styles.setupField}>
             <Text style={styles.fieldLabel}>Local server address</Text>
             <TextInput accessibilityLabel="Local server address" autoCapitalize="none" autoCorrect={false} editable={sessionRestored && !busy} keyboardType="url" onChangeText={setApiUrl} style={styles.input} value={apiUrl} />

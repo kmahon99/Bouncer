@@ -13,6 +13,7 @@ export function createEmployeeDeviceRegistrar({ url, publicKey, sessionStore, fe
 
   let session = null;
   let deviceInstallationId = null;
+  let sessionRefresh = null;
 
   async function request(path, { method = 'GET', body, authenticated = false } = {}) {
     const headers = { apikey: publicKey, Accept: 'application/json' };
@@ -42,11 +43,19 @@ export function createEmployeeDeviceRegistrar({ url, publicKey, sessionStore, fe
   async function ensureFreshSession() {
     if (!session) throw new Error('Please sign in with your employee account first.');
     if (session.expiresAt - now() > REFRESH_EARLY_MS) return;
-    const refreshed = await request('/auth/v1/token?grant_type=refresh_token', {
-      method: 'POST', body: { refresh_token: session.refreshToken },
-    });
-    session = normalizeSession(refreshed, now, session.user);
-    await saveSession();
+    if (!sessionRefresh) {
+      const previous = session;
+      sessionRefresh = request('/auth/v1/token?grant_type=refresh_token', {
+        method: 'POST', body: { refresh_token: previous.refreshToken },
+      }).then(async (refreshed) => {
+        if (session !== previous) return;
+        session = normalizeSession(refreshed, now, previous.user);
+        await saveSession();
+      }).finally(() => {
+        sessionRefresh = null;
+      });
+    }
+    await sessionRefresh;
   }
 
   async function saveSession() {
@@ -114,6 +123,15 @@ export function createEmployeeDeviceRegistrar({ url, publicKey, sessionStore, fe
       deviceInstallationId = result;
       await saveSession();
       return result;
+    },
+
+    /** @param {boolean} granted */
+    async reportNotificationPermission(granted) {
+      if (!deviceInstallationId) return false;
+      return request('/rest/v1/rpc/report_android_notification_permission', {
+        method: 'POST', authenticated: true,
+        body: { p_installation_id: deviceInstallationId, p_granted: granted },
+      });
     },
 
     async unregisterDevice(expoPushToken) {

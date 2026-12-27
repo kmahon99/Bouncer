@@ -257,6 +257,14 @@ function renderWorkplaceRoster(employees) {
     registration.textContent = labels[employee.androidRegistration.status] +
       (employee.androidRegistration.at ? ` · Last registration activity ${formatEnrollmentTime(employee.androidRegistration.at)}` : '');
     item.append(name, details, onboarding, registration);
+    if (employee.androidRegistration.status === 'active') {
+      const permission = document.createElement('small');
+      const evidence = employee.androidRegistration.permission;
+      permission.textContent = evidence
+        ? `Android notification permission last reported ${evidence.granted ? 'enabled' : 'disabled'} · ${formatEnrollmentTime(evidence.at)}`
+        : 'Android notification permission unknown';
+      item.append(permission);
+    }
     if (employee.active && ['not_invited', 'awaiting_acceptance', 'expired', 'invalidated'].includes(employee.onboarding.status)) {
       const workplace = document.querySelector('#admin-site-select').selectedOptions[0];
       const invite = document.createElement('button');

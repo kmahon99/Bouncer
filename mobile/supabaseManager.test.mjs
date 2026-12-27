@@ -329,7 +329,8 @@ test('loads a site roster only for an assigned site and intersects it with site 
       ]);
       if (target.includes('/rest/v1/employees')) return response(200, [
         { id: 'employee-1', customer_id: 'customer-1', full_name: 'A. Employee', work_email: 'a@example.test', active: true,
-          android_registrations: [{ active: true, last_seen_at: '2026-12-13T10:00:00Z' }] },
+          android_registrations: [{ active: true, last_seen_at: '2026-12-13T10:00:00Z',
+            notification_permission_granted: false, notification_permission_checked_at: '2026-12-13T11:00:00Z' }] },
         { id: 'employee-2', customer_id: 'customer-1', full_name: 'B. Employee', work_email: 'b@example.test', active: false,
           android_registrations: [{ active: false, last_seen_at: null, registered_at: '2026-12-11T10:00:00Z' }] },
         { id: 'employee-3', customer_id: 'customer-1', full_name: 'C. Employee', work_email: 'c@example.test', active: true, android_registrations: [] },
@@ -345,13 +346,14 @@ test('loads a site roster only for an assigned site and intersects it with site 
   assert.deepEqual(employees, [
     { id: 'employee-1', name: 'A. Employee', email: 'a@example.test', active: true,
       onboarding: { status: 'account_linked', at: null },
-      androidRegistration: { status: 'active', at: '2026-12-13T10:00:00Z' } },
+      androidRegistration: { status: 'active', at: '2026-12-13T10:00:00Z',
+        permission: { granted: false, at: '2026-12-13T11:00:00Z' } } },
     { id: 'employee-2', name: 'B. Employee', email: 'b@example.test', active: false,
       onboarding: { status: 'awaiting_acceptance', at: '2026-12-11T10:00:00Z' },
-      androidRegistration: { status: 'inactive', at: '2026-12-11T10:00:00Z' } },
+      androidRegistration: { status: 'inactive', at: '2026-12-11T10:00:00Z', permission: null } },
     { id: 'employee-3', name: 'C. Employee', email: 'c@example.test', active: true,
       onboarding: { status: 'unknown', at: null },
-      androidRegistration: { status: 'none', at: null } },
+      androidRegistration: { status: 'none', at: null, permission: null } },
   ]);
   const phoneQuery = new URL(requests.find((url) => url.includes('/rest/v1/employees'))).searchParams;
   assert.equal(phoneQuery.get('android_registrations.device_kind'), 'eq.employee_phone');

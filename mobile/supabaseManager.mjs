@@ -399,7 +399,7 @@ export function createSupabaseManagerClient({ url, publicKey, fetchImpl = fetch,
       if (employeeIds.size === 0) return [];
 
       const employeeQuery = new URLSearchParams({
-        select: 'id,customer_id,full_name,work_email,active,android_registrations:device_installations(active,registered_at,last_seen_at)',
+        select: 'id,customer_id,full_name,work_email,active,android_registrations:device_installations(active,registered_at,last_seen_at,notification_permission_granted,notification_permission_checked_at)',
         customer_id: `eq.${site.customerId}`,
         id: `in.(${[...employeeIds].join(',')})`,
         order: 'full_name.asc',
@@ -435,6 +435,10 @@ export function createSupabaseManagerClient({ url, publicKey, fetchImpl = fetch,
             androidRegistration: {
               status: newest ? (newest.active ? 'active' : 'inactive') : Array.isArray(registrations) ? 'none' : 'unknown',
               at: newest?.last_seen_at ?? newest?.registered_at ?? null,
+              permission: newest?.active && typeof newest.notification_permission_granted === 'boolean' &&
+                newest.notification_permission_checked_at
+                ? { granted: newest.notification_permission_granted, at: newest.notification_permission_checked_at }
+                : null,
             },
           };
         });

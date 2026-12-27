@@ -207,6 +207,7 @@ Local verification found a Demo Office drill on policy version 8 with one employ
 
 ### BOU-014 — Warn admins about app installation and device health
 - Status: In progress
+- Android permission evidence: A registered Android app reports its app-level notification setting when the linked session opens or returns to the foreground. The roster shows the last reported setting and its server timestamp, or unknown when there is no report. The report does not change push eligibility or establish phone reachability. The permission check sends no location and does not read other apps' settings. Apply the migration before deploying the updated portal, and verify enabled, disabled, and restored permission on a new Android demo build.
 - Priority: P1
 - Dependencies: BOU-012, BOU-013, BOU-021
 - Outcome: An admin can identify employee devices that are not operationally reachable and arrange reinstatement or another accountability method before an incident.

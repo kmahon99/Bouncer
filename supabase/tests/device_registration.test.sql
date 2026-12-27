@@ -1,6 +1,6 @@
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(14);
+select plan(18);
 
 insert into auth.users (id, email) values
   ('a4000000-0000-4000-8000-000000000001', 'device-one@example.test'),
@@ -31,6 +31,20 @@ select is((select enrollment_status from public.device_installations
   'approved', 'Android phone registration remains approved by its existing account-linking flow');
 select is((select count(*)::integer from public.device_installations where employee_id = 'a7000000-0000-4000-8000-000000000001' and active),
   1, 'the registered installation belongs to the linked employee');
+select set_config('test.phone_id', (select id::text from public.device_installations
+  where expo_push_token = 'ExponentPushToken[device-one-token]'), true);
+select ok(not has_function_privilege('anon', 'public.report_android_notification_permission(uuid,boolean)', 'EXECUTE'),
+  'anonymous callers cannot report permission');
+set local role authenticated;
+select ok(public.report_android_notification_permission(current_setting('test.phone_id')::uuid, false),
+  'the employee can report disabled permission for their registered phone');
+select set_config('request.jwt.claim.sub', 'a4000000-0000-4000-8000-000000000002', true);
+select is(public.report_android_notification_permission(current_setting('test.phone_id')::uuid, true), false,
+  'another employee cannot overwrite permission evidence');
+reset role;
+select ok((select notification_permission_granted = false and notification_permission_checked_at is not null
+  from public.device_installations where id = current_setting('test.phone_id')::uuid),
+  'permission evidence has a server timestamp independent of registration');
 select set_config('request.jwt.claim.sub', 'a4000000-0000-4000-8000-000000000001', true);
 set local role authenticated;
 select ok(public.register_employee_device('ExponentPushToken[device-one-token]', 'Updated phone name', 'android') is not null,
