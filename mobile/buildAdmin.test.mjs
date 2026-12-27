@@ -28,6 +28,11 @@ test('hosted admin build includes authenticated tools and excludes local demo re
   const invitation = await readFile(join(output, 'employee-invitation.html'), 'utf8');
   assert.match(invitation, /name="referrer" content="no-referrer"/);
   assert.match(invitation, /src="\.\/employee-invitation\.mjs"/);
+  const inviteScript = await readFile(join(output, 'employee-invitation.mjs'), 'utf8');
+  const mailTemplate = await readFile(new URL('../supabase/templates/employee-invite.html', import.meta.url), 'utf8');
+  assert.match(mailTemplate, /&amp;email={{ urlquery \.Email }}/);
+  assert.match(inviteScript, /invitation\.get\('email'\)/);
+  assert.match(inviteScript, /email\.readOnly = accountSetup/);
   assert.deepEqual(JSON.parse(await readFile(join(output, 'admin-config.json'), 'utf8')), {
     enabled: true, url: 'https://demo.example.test', publicKey: 'sb_publishable_test',
   });

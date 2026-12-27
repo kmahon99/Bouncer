@@ -5,6 +5,7 @@ const status = document.querySelector('#invitation-status');
 const invitation = new URLSearchParams(window.location.hash.slice(1));
 const token = invitation.get('token');
 const tokenHash = invitation.get('auth_token');
+const invitedEmail = invitation.get('email') ?? '';
 if (window.location.hash) {
   window.history.replaceState(null, '', window.location.pathname);
 }
@@ -32,13 +33,14 @@ async function prepareAcceptance() {
   let accountSetup = Boolean(tokenHash);
   let verifiedForSetup = false;
   function updateForm() {
-    email.hidden = email.labels[0].hidden = accountSetup;
-    email.disabled = accountSetup;
+    email.readOnly = accountSetup;
     email.required = !accountSetup;
+    email.value = invitedEmail;
+    email.placeholder = accountSetup && !invitedEmail ? 'Address from your invitation' : '';
     password.labels[0].textContent = accountSetup ? 'Create a Bouncer password' : 'Bouncer password';
     password.autocomplete = accountSetup ? 'new-password' : 'current-password';
     password.minLength = accountSetup ? 8 : 0;
-    status.textContent = accountSetup ? 'Choose a password for your Bouncer account.'
+    status.textContent = accountSetup ? 'Choose a password for the work email that received your invitation.'
       : 'Sign in with the verified work email that received the invitation.';
   }
   form.hidden = false;
