@@ -1,6 +1,6 @@
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(10);
+select plan(14);
 
 insert into auth.users (id, email) values
   ('a4000000-0000-4000-8000-000000000001', 'device-one@example.test'),
@@ -38,6 +38,12 @@ select ok(public.register_employee_device('ExponentPushToken[device-one-token]',
 reset role;
 select is((select count(*)::integer from public.device_installations where employee_id = 'a7000000-0000-4000-8000-000000000001' and active),
   1, 'repeated registration remains idempotent');
+select set_config('request.jwt.claim.sub', 'a4000000-0000-4000-8000-000000000002', true);
+set local role authenticated;
+select throws_ok($$select public.register_employee_device('ExponentPushToken[device-one-token]', 'Other phone', 'android')$$,
+  '23505', 'Push token is already registered to another employee.', 'another employee cannot take over an active push registration');
+
+select set_config('request.jwt.claim.sub', 'a4000000-0000-4000-8000-000000000001', true);
 select ok(public.unregister_employee_device('ExponentPushToken[device-one-token]'),
   'a linked employee can revoke their own phone registration');
 reset role;
@@ -51,8 +57,19 @@ select ok(not has_function_privilege('anon', 'public.register_employee_device(te
 reset role;
 select set_config('request.jwt.claim.sub', 'a4000000-0000-4000-8000-000000000002', true);
 set local role authenticated;
-select throws_ok($$select public.register_employee_device('ExponentPushToken[device-one-token]', 'Other phone', 'android')$$,
-  '23505', 'Push token is already registered to another employee.', 'another employee cannot take over a registered push token');
+select ok(public.register_employee_device('ExponentPushToken[device-one-token]', 'Same phone after sign-out', 'android') is not null,
+  'a different employee can register the phone after the original owner signs out');
+
+reset role;
+select is((select employee_id from public.device_installations where expo_push_token = 'ExponentPushToken[device-one-token]'),
+  'a7000000-0000-4000-8000-000000000002'::uuid, 'the token belongs only to the new employee registration');
+select is((select count(*)::integer from public.device_installations
+    where employee_id = 'a7000000-0000-4000-8000-000000000001' and not active and expo_push_token is null),
+  1, 'the old installation remains in history without the released token');
+select set_config('request.jwt.claim.sub', 'a4000000-0000-4000-8000-000000000001', true);
+set local role authenticated;
+select is(public.unregister_employee_device('ExponentPushToken[device-one-token]'), false,
+  'the previous employee cannot revoke the new registration');
 
 reset role;
 select set_config('request.jwt.claim.sub', 'a4000000-0000-4000-8000-000000000003', true);
