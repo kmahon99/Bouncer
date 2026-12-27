@@ -190,6 +190,10 @@ Local verification found a Demo Office drill on policy version 8 with one employ
 - Status: In progress
 - Priority: P0
 - Dependencies: BOU-010, BOU-011, BOU-012
+- MVP decision: Start with email invitations from the web portal. Use the existing interface for functional testing and apply the Figma design in the later UX pass. In-person QR enrollment can be considered separately.
+- First slice: An administrator assigned to the selected workplace can invite an employee from its roster. Acceptance requires control of the invited email address, grants employee membership for the intended organization and workplace only, and links the roster record once. Show invitation state separately from phone registration so managers can identify where onboarding stopped.
+- Verification: Exercise expired and replayed invitations, unauthorized cross-site actions, email mismatch, already-linked accounts, delivery failure and retry, and a successful acceptance followed by Android sign-in and device registration. Test with a deliverable synthetic mailbox before using employee addresses.
+- Database foundation: The local migration adds a 24-hour, single-use invitation for an existing unlinked roster record assigned to one workplace. It stores a token digest, verifies the confirmed email on acceptance, and records issuance and acceptance. Email delivery, account setup, and portal status remain open.
 - Acceptance criteria:
   - An admin can create an employee account and issue an expiring, single-use email invitation or enrollment QR code.
   - The employee signs into Bouncer on their Android phone and the company Windows agent is securely associated with that employee through the account/enrollment flow.

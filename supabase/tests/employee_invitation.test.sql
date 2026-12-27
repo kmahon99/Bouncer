@@ -1,0 +1,84 @@
+begin;
+create extension if not exists pgtap with schema extensions;
+select plan(16);
+
+insert into auth.users (id, email, email_confirmed_at) values
+  ('41000000-0000-4000-8000-000000000001', 'invite-admin@example.test', now()),
+  ('41000000-0000-4000-8000-000000000002', 'invite-employee@example.test', now()),
+  ('41000000-0000-4000-8000-000000000003', 'invite-other@example.test', now());
+insert into public.customers (id, name, slug) values
+  ('42000000-0000-4000-8000-000000000001', 'Invitation test', 'invitation-test');
+insert into public.workplaces (id, customer_id, name) values
+  ('43000000-0000-4000-8000-000000000001', '42000000-0000-4000-8000-000000000001', 'Assigned office'),
+  ('43000000-0000-4000-8000-000000000002', '42000000-0000-4000-8000-000000000001', 'Other office');
+insert into public.customer_memberships (customer_id, user_id, role) values
+  ('42000000-0000-4000-8000-000000000001', '41000000-0000-4000-8000-000000000001', 'admin');
+insert into public.workplace_admin_assignments (customer_id, workplace_id, user_id, assigned_by, reason)
+values ('42000000-0000-4000-8000-000000000001', '43000000-0000-4000-8000-000000000001',
+  '41000000-0000-4000-8000-000000000001', '41000000-0000-4000-8000-000000000001', 'Test');
+insert into public.employees (id, customer_id, full_name, work_email) values
+  ('44000000-0000-4000-8000-000000000001', '42000000-0000-4000-8000-000000000001', 'Invite employee', 'invite-employee@example.test');
+insert into public.employee_workplaces (customer_id, employee_id, workplace_id) values
+  ('42000000-0000-4000-8000-000000000001', '44000000-0000-4000-8000-000000000001', '43000000-0000-4000-8000-000000000001');
+
+select ok(not has_function_privilege('anon', 'public.accept_employee_invitation(uuid)', 'EXECUTE'), 'anonymous acceptance is forbidden');
+select ok(not has_table_privilege('authenticated', 'public.employee_invitations', 'SELECT'), 'clients cannot read invitation records directly');
+
+set local role authenticated;
+select set_config('request.jwt.claim.sub', '41000000-0000-4000-8000-000000000001', true);
+select throws_ok($$select public.issue_employee_invitation('43000000-0000-4000-8000-000000000002', '44000000-0000-4000-8000-000000000001')$$,
+  '42501', 'Workplace administrator access is required.', 'unassigned site is rejected');
+select throws_ok($$select public.get_workplace_employee_onboarding('43000000-0000-4000-8000-000000000002')$$,
+  '42501', 'Workplace administrator access is required.', 'unassigned onboarding status is rejected');
+select is((select status from public.get_workplace_employee_onboarding('43000000-0000-4000-8000-000000000001')),
+  'not_invited', 'an unlinked employee starts with no invitation');
+do $$
+declare
+  payload jsonb;
+begin
+  payload := public.prepare_employee_invitation_email(
+    '43000000-0000-4000-8000-000000000001', '44000000-0000-4000-8000-000000000001');
+  perform set_config('test.invite', payload ->> 'token', true);
+  perform set_config('test.invited_email', payload ->> 'email', true);
+end;
+$$;
+select is(current_setting('test.invited_email'), 'invite-employee@example.test',
+  'email recipient comes from the authorized roster record');
+select is((select status from public.get_workplace_employee_onboarding('43000000-0000-4000-8000-000000000001')),
+  'awaiting_acceptance', 'issued invitation is awaiting acceptance');
+select set_config('request.jwt.claim.sub', '41000000-0000-4000-8000-000000000003', true);
+select throws_ok($$select public.accept_employee_invitation(current_setting('test.invite')::uuid)$$,
+  '42501', 'Invitation cannot be accepted.', 'different verified email is rejected');
+
+reset role;
+update public.employee_invitations set issued_at = now() - interval '2 days', expires_at = now() - interval '1 day';
+set local role authenticated;
+select set_config('request.jwt.claim.sub', '41000000-0000-4000-8000-000000000001', true);
+select is((select status from public.get_workplace_employee_onboarding('43000000-0000-4000-8000-000000000001')),
+  'expired', 'manager can identify an expired invitation');
+select set_config('request.jwt.claim.sub', '41000000-0000-4000-8000-000000000002', true);
+select throws_ok($$select public.accept_employee_invitation(current_setting('test.invite')::uuid)$$,
+  '42501', 'Invitation cannot be accepted.', 'expired invitation is rejected');
+select set_config('request.jwt.claim.sub', '41000000-0000-4000-8000-000000000001', true);
+do $$begin
+  perform set_config('test.invite', public.issue_employee_invitation(
+    '43000000-0000-4000-8000-000000000001', '44000000-0000-4000-8000-000000000001')::text, true);
+end$$;
+select set_config('request.jwt.claim.sub', '41000000-0000-4000-8000-000000000002', true);
+select is(public.accept_employee_invitation(current_setting('test.invite')::uuid),
+  '44000000-0000-4000-8000-000000000001'::uuid, 'verified employee accepts the invitation');
+select throws_ok($$select public.accept_employee_invitation(current_setting('test.invite')::uuid)$$,
+  '42501', 'Invitation cannot be accepted.', 'accepted invitation cannot be replayed');
+reset role;
+select is((select role from public.customer_memberships where user_id = '41000000-0000-4000-8000-000000000002'),
+  'employee', 'acceptance creates employee membership');
+select is((select auth_user_id from public.employees where id = '44000000-0000-4000-8000-000000000001'),
+  '41000000-0000-4000-8000-000000000002'::uuid, 'acceptance links the roster identity');
+select is((select count(*)::integer from public.employee_invitations where accepted_at is not null), 1, 'acceptance is recorded once');
+set local role authenticated;
+select set_config('request.jwt.claim.sub', '41000000-0000-4000-8000-000000000001', true);
+select is((select status from public.get_workplace_employee_onboarding('43000000-0000-4000-8000-000000000001')),
+  'accepted', 'manager can see acceptance independently of phone registration');
+reset role;
+select * from finish();
+rollback;

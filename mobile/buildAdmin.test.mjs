@@ -12,7 +12,7 @@ test('hosted admin build includes authenticated tools and excludes local demo re
     SUPABASE_URL: 'https://demo.example.test', SUPABASE_PUBLISHABLE_KEY: 'sb_publishable_test',
   });
   assert.deepEqual((await readdir(output)).sort(), [
-    'admin-auth.mjs', 'admin-config.json', 'incidentDeclaration.mjs', 'index.html',
+    'admin-auth.mjs', 'admin-config.json', 'employee-invitation.html', 'employee-invitation.mjs', 'incidentDeclaration.mjs', 'index.html',
     'manifestActions.mjs', 'supabaseManager.mjs',
   ]);
   const html = await readFile(join(output, 'index.html'), 'utf8');
@@ -25,6 +25,9 @@ test('hosted admin build includes authenticated tools and excludes local demo re
   }
   assert.match(html, /policy-use-current-location/);
   assert.doesNotMatch(html, /Local synthetic test controls|Declare a local demo incident|\/api\/incidents|id="declare-form"/);
+  const invitation = await readFile(join(output, 'employee-invitation.html'), 'utf8');
+  assert.match(invitation, /name="referrer" content="no-referrer"/);
+  assert.match(invitation, /src="\.\/employee-invitation\.mjs"/);
   assert.deepEqual(JSON.parse(await readFile(join(output, 'admin-config.json'), 'utf8')), {
     enabled: true, url: 'https://demo.example.test', publicKey: 'sb_publishable_test',
   });

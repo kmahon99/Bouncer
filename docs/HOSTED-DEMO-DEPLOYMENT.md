@@ -28,6 +28,16 @@ Verify that the worker starts and that the Render logs show successful claim bat
 
 Create a Static Site using the same repository. Set the build command to `node mobile/buildAdmin.mjs` and the publish directory to `mobile/dist/admin`. Provide the demo project's HTTPS URL as `SUPABASE_URL` and its publishable key as `SUPABASE_PUBLISHABLE_KEY`. The browser receives those two public values through `admin-config.json`. The build packages the authenticated editor, roster, and audit without the local synthetic controls or local dev server.
 
+### Employee invitation email
+
+Apply the employee invitation migrations and deploy the `send-employee-invitation` Edge Function with `--no-verify-jwt`. The function forwards the caller's access token to the database, which validates the caller and workplace assignment before the function uses its server-only Auth admin credential. Set `BOUNCER_INVITATION_PORTAL_ORIGIN` to the exact HTTPS origin of the hosted portal, without a trailing slash.
+
+Configure custom SMTP in Supabase Auth for delivery to non-team addresses. Install [the Bouncer invite template](../supabase/templates/employee-invite.html) as the project's Invite user template and allow the portal employee invitation redirect including its token fragment. Keep the allowlist scoped to the specific portal and invitation path. Keep public signup disabled and turn off mail-provider link tracking for Auth emails.
+
+Use a new synthetic employee with a deliverable email on the roster. Send from the portal and check that the received link keeps both tokens in the fragment of `/employee-invitation.html`. Open it, choose a password, then sign into Android and register the phone. The roster should show acceptance independently of phone registration. Supabase Auth can reject sending an invite to an existing confirmed account; the acceptance page still supports password sign-in for separately issued links. A mail submission response is separate from mailbox receipt.
+
+Local smoke test: a temporary Supabase Auth container used the tracked template and the local Mailpit service. With the exact portal acceptance page in the Auth redirect allowlist, the captured email retained both fragment parameters. Auth accepted the email token, saved a password, and signed in with that password. This exercised the Auth and template path separately from the portal, roster linkage, and Android registration.
+
 ## Signed Android APK
 
 Set the hosted project URL and publishable key in the EAS preview environment, then build the internal APK using the `demo` profile in [the Android test guide](../mobile/PUSH-TESTING.md#hosted-android-demo). From a separate network, install the APK and sign in with synthetic credentials. Use Android to declare, acknowledge, record accountability, and resolve. For a second drill, wait for a follow-up before acknowledging and verify that subsequent follow-ups stop. Check the audit trail and confirm that the app clears a drill on foreground even when it misses an end notice.

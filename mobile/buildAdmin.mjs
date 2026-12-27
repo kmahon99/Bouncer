@@ -5,7 +5,10 @@ import { getSupabasePublicConfig } from './supabaseManagerConfig.mjs';
 
 const source = (name) => new URL(name, import.meta.url);
 const localDemoBlock = /<!-- BEGIN LOCAL DEMO -->[\s\S]*?<!-- END LOCAL DEMO -->/g;
-const assets = ['admin-auth.mjs', 'supabaseManager.mjs', 'manifestActions.mjs', 'incidentDeclaration.mjs'];
+const assets = [
+  'admin-auth.mjs', 'supabaseManager.mjs', 'manifestActions.mjs', 'incidentDeclaration.mjs',
+  'employee-invitation.html', 'employee-invitation.mjs',
+];
 
 export async function buildAdmin(output, environment = process.env) {
   const config = getSupabasePublicConfig(environment);

@@ -42,3 +42,6 @@ verify_jwt = true
 [functions.workstation-check-in]
 verify_jwt = false
 
+[functions.send-employee-invitation]
+verify_jwt = false
+

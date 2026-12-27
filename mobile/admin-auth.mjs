@@ -236,16 +236,48 @@ function renderWorkplaceRoster(employees) {
     none: 'No Android push registration recorded',
     unknown: 'Android registration status unavailable',
   };
+  const onboardingLabels = {
+    not_invited: 'No invitation recorded',
+    awaiting_acceptance: 'Invitation issued · Awaiting acceptance',
+    expired: 'Invitation expired',
+    accepted: 'Invitation accepted',
+    account_linked: 'Employee account linked',
+    invalidated: 'Invitation no longer valid',
+  };
   for (const employee of employees) {
     const item = document.createElement('li');
     const name = document.createElement('strong');
     name.textContent = employee.name || 'Unnamed employee';
     const details = document.createElement('small');
     details.textContent = `${employee.email || 'No work email'} · ${employee.active ? 'Active employee' : 'Inactive employee'}`;
+    const onboarding = document.createElement('small');
+    onboarding.textContent = (onboardingLabels[employee.onboarding.status] ?? 'Onboarding status unavailable') +
+      (employee.onboarding.at ? ` · ${formatEnrollmentTime(employee.onboarding.at)}` : '');
     const registration = document.createElement('small');
     registration.textContent = labels[employee.androidRegistration.status] +
       (employee.androidRegistration.at ? ` · Last registration activity ${formatEnrollmentTime(employee.androidRegistration.at)}` : '');
-    item.append(name, details, registration);
+    item.append(name, details, onboarding, registration);
+    if (employee.active && ['not_invited', 'awaiting_acceptance', 'expired', 'invalidated'].includes(employee.onboarding.status)) {
+      const workplace = document.querySelector('#admin-site-select').selectedOptions[0];
+      const invite = document.createElement('button');
+      invite.type = 'button';
+      invite.textContent = employee.onboarding.status === 'not_invited' ? 'Send invitation' : 'Send new invitation';
+      const result = document.createElement('small');
+      result.setAttribute('role', 'status');
+      invite.addEventListener('click', async () => {
+        invite.disabled = true;
+        result.textContent = 'Sending invitation…';
+        try {
+          await client.sendEmployeeInvitation(workplace.value, employee.id);
+          result.textContent = 'Email accepted for sending. Refresh the roster to check acceptance.';
+        } catch (error) {
+          result.textContent = error.message || 'Could not send the invitation.';
+        } finally {
+          invite.disabled = false;
+        }
+      });
+      item.append(invite, result);
+    }
     workplaceRosterList.append(item);
   }
 }

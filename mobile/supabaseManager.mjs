@@ -139,6 +139,33 @@ export function createSupabaseManagerClient({ url, publicKey, fetchImpl = fetch,
       return { email: result.user?.email ?? email.trim().toLowerCase() };
     },
 
+    async acceptEmployeeInvitation(token) {
+      return request('/rest/v1/rpc/accept_employee_invitation', {
+        method: 'POST', authenticated: true, body: { p_token: token },
+      });
+    },
+
+    async verifyEmployeeInvitationEmail(tokenHash) {
+      const verified = await request('/auth/v1/verify', {
+        method: 'POST', body: { token_hash: tokenHash, type: 'invite' },
+      });
+      session = normalizeSession(verified, now);
+    },
+
+    async setInvitedEmployeePassword(password) {
+      await request('/auth/v1/user', {
+        method: 'PUT', authenticated: true, body: { password },
+      });
+    },
+
+    async sendEmployeeInvitation(workplaceId, employeeId) {
+      const site = authorizedSites?.find((item) => item.id === workplaceId);
+      if (!site) throw new Error('Choose an assigned workplace.');
+      return request('/functions/v1/send-employee-invitation', {
+        method: 'POST', authenticated: true, body: { workplaceId, employeeId },
+      });
+    },
+
     async loadManagerContext() {
       if (!session) throw new Error('Please sign in to continue.');
       const user = await request('/auth/v1/user', { authenticated: true });
@@ -382,17 +409,29 @@ export function createSupabaseManagerClient({ url, publicKey, fetchImpl = fetch,
         'android_registrations.order': 'active.desc,last_seen_at.desc.nullslast,registered_at.desc,id.desc',
         'android_registrations.limit': '1',
       });
-      const employees = await request(`/rest/v1/employees?${employeeQuery}`, { authenticated: true });
+      const onboardingQuery = new URLSearchParams({ p_workplace_id: site.id });
+      const [employees, onboardingRows] = await Promise.all([
+        request(`/rest/v1/employees?${employeeQuery}`, { authenticated: true }),
+        request(`/rest/v1/rpc/get_workplace_employee_onboarding?${onboardingQuery}`, { authenticated: true })
+          .catch(() => []),
+      ]);
+      const onboardingByEmployee = new Map((Array.isArray(onboardingRows) ? onboardingRows : [])
+        .map((row) => [row.employee_id, row]));
       return (Array.isArray(employees) ? employees : [])
         .filter((employee) => employee.customer_id === site.customerId && employeeIds.has(employee.id))
         .map((employee) => {
           const registrations = employee.android_registrations;
           const newest = registrations?.[0];
+          const onboarding = onboardingByEmployee.get(employee.id);
           return {
             id: employee.id,
             name: employee.full_name ?? '',
             email: employee.work_email ?? '',
             active: employee.active === true,
+            onboarding: {
+              status: onboarding?.status ?? 'unknown',
+              at: onboarding?.status === 'accepted' ? onboarding.accepted_at : onboarding?.issued_at ?? null,
+            },
             androidRegistration: {
               status: newest ? (newest.active ? 'active' : 'inactive') : Array.isArray(registrations) ? 'none' : 'unknown',
               at: newest?.last_seen_at ?? newest?.registered_at ?? null,

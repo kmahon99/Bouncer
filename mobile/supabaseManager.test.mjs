@@ -280,6 +280,26 @@ test('rejects a service-role key in browser configuration', () => {
   assert.throws(() => createSupabaseManagerClient({ url: publicConfig.url, publicKey: serviceRoleKey }), /never use a secret or service-role key/i);
 });
 
+test('accepts an invitation through the signed-in employee session without loading manager access', async () => {
+  const token = 'c5574d3d-ab4e-4730-9d39-1217a5c253a1';
+  const client = createSupabaseManagerClient({
+    ...publicConfig,
+    fetchImpl: async (url, options) => {
+      if (String(url).includes('grant_type=password')) return response(200, {
+        access_token: 'employee-access', refresh_token: 'employee-refresh', expires_in: 3600,
+      });
+      assert.equal(String(url), `${publicConfig.url}/rest/v1/rpc/accept_employee_invitation`);
+      assert.equal(options.method, 'POST');
+      assert.equal(options.headers.Authorization, 'Bearer employee-access');
+      assert.deepEqual(JSON.parse(options.body), { p_token: token });
+      return response(200, 'employee-1');
+    },
+  });
+  await assert.rejects(client.acceptEmployeeInvitation(token), /sign in/i);
+  await client.signIn({ email: 'employee@example.test', password: 'password' });
+  assert.equal(await client.acceptEmployeeInvitation(token), 'employee-1');
+});
+
 test('loads a site roster only for an assigned site and intersects it with site employee associations', async () => {
   const requests = [];
   const client = createSupabaseManagerClient({
@@ -303,6 +323,10 @@ test('loads a site roster only for an assigned site and intersects it with site 
         { customer_id: 'customer-1', workplace_id: 'site-1', employee_id: 'employee-2' },
         { customer_id: 'customer-1', workplace_id: 'site-1', employee_id: 'employee-3' },
       ]);
+      if (target.includes('/rpc/get_workplace_employee_onboarding')) return response(200, [
+        { employee_id: 'employee-1', status: 'account_linked' },
+        { employee_id: 'employee-2', status: 'awaiting_acceptance', issued_at: '2026-12-11T10:00:00Z' },
+      ]);
       if (target.includes('/rest/v1/employees')) return response(200, [
         { id: 'employee-1', customer_id: 'customer-1', full_name: 'A. Employee', work_email: 'a@example.test', active: true,
           android_registrations: [{ active: true, last_seen_at: '2026-12-13T10:00:00Z' }] },
@@ -320,13 +344,16 @@ test('loads a site roster only for an assigned site and intersects it with site 
   const employees = await client.loadSiteEmployees('site-1');
   assert.deepEqual(employees, [
     { id: 'employee-1', name: 'A. Employee', email: 'a@example.test', active: true,
+      onboarding: { status: 'account_linked', at: null },
       androidRegistration: { status: 'active', at: '2026-12-13T10:00:00Z' } },
     { id: 'employee-2', name: 'B. Employee', email: 'b@example.test', active: false,
+      onboarding: { status: 'awaiting_acceptance', at: '2026-12-11T10:00:00Z' },
       androidRegistration: { status: 'inactive', at: '2026-12-11T10:00:00Z' } },
     { id: 'employee-3', name: 'C. Employee', email: 'c@example.test', active: true,
+      onboarding: { status: 'unknown', at: null },
       androidRegistration: { status: 'none', at: null } },
   ]);
-  const phoneQuery = new URL(requests.at(-1)).searchParams;
+  const phoneQuery = new URL(requests.find((url) => url.includes('/rest/v1/employees'))).searchParams;
   assert.equal(phoneQuery.get('android_registrations.device_kind'), 'eq.employee_phone');
   assert.equal(phoneQuery.get('android_registrations.platform'), 'eq.android');
   assert.equal(phoneQuery.get('android_registrations.limit'), '1');
