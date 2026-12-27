@@ -125,12 +125,12 @@ export function createEmployeeDeviceRegistrar({ url, publicKey, sessionStore, fe
       return result;
     },
 
-    /** @param {boolean} granted */
-    async reportNotificationPermission(granted) {
+    /** @param {{status: string}} permission */
+    async reportNotificationPermission(permission) {
       if (!deviceInstallationId) return false;
       return request('/rest/v1/rpc/report_android_notification_permission', {
         method: 'POST', authenticated: true,
-        body: { p_installation_id: deviceInstallationId, p_granted: granted },
+        body: { p_installation_id: deviceInstallationId, p_granted: permission.status === 'granted' },
       });
     },
 

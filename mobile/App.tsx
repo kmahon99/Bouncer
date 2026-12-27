@@ -528,7 +528,7 @@ export default function App() {
       try {
         const permission = await Notifications.getPermissionsAsync();
         if (!cancelled && employeeRegistrar.current === registrar) {
-          await registrar.reportNotificationPermission(permission.granted);
+          await registrar.reportNotificationPermission(permission);
         }
       } catch {
         // Permission reporting is best effort and must not block incident access.
@@ -536,7 +536,7 @@ export default function App() {
         checking = false;
       }
     };
-    if (AppState.currentState === 'active') void report();
+    if (AppState.currentState === 'active' || AppState.currentState == null) void report();
     const subscription = AppState.addEventListener('change', (state) => {
       if (state === 'active') void report();
     });
@@ -569,8 +569,8 @@ export default function App() {
         });
       }
       const current = await Notifications.getPermissionsAsync();
-      const permission = current.granted ? current : await Notifications.requestPermissionsAsync();
-      if (!permission.granted) throw new Error('Notification permission was not granted.');
+      const permission = current.status === 'granted' ? current : await Notifications.requestPermissionsAsync();
+      if (permission.status !== 'granted') throw new Error('Notification permission was not granted.');
       if (!projectId) throw new Error('EAS project ID is not configured yet. Complete the EAS setup step first.');
       const result = await Notifications.getExpoPushTokenAsync({ projectId });
       if (useLocalDemo) {

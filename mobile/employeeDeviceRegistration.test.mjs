@@ -98,10 +98,13 @@ test('reports only the linked phone permission and shares session refresh with t
     },
   });
   await registrar.signIn({ email: 'employee@example.test', password: 'password' });
-  assert.equal(await registrar.reportNotificationPermission(false), false);
+  const notificationsDisabled = { status: 'denied', granted: true };
+  assert.equal(await registrar.reportNotificationPermission(notificationsDisabled), false);
   await registrar.registerDevice({ expoPushToken: 'ExponentPushToken[test-phone]', platform: 'android' });
   now = 3_600_000;
-  assert.deepEqual(await Promise.all([registrar.getActiveIncidents(), registrar.reportNotificationPermission(false)]), [[], true]);
+  assert.deepEqual(await Promise.all([
+    registrar.getActiveIncidents(), registrar.reportNotificationPermission(notificationsDisabled),
+  ]), [[], true]);
   assert.equal(refreshes, 1);
 });
 
