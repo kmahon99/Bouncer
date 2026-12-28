@@ -393,6 +393,50 @@ function renderWorkplaceRoster(employees) {
         item.insertBefore(revoke, result);
       }
     }
+    if (employee.onboarding.invitationId) {
+      const workplaceId = document.querySelector('#admin-site-select').value;
+      const history = document.createElement('details');
+      const title = document.createElement('summary');
+      title.textContent = 'Invitation history';
+      const content = document.createElement('div');
+      content.setAttribute('aria-live', 'polite');
+      history.append(title, content);
+      history.addEventListener('toggle', async () => {
+        if (!history.open) return;
+        content.textContent = 'Loading recent invitations…';
+        try {
+          const attempts = await client.loadEmployeeInvitationHistory(workplaceId, employee.id);
+          if (!history.open || !history.isConnected) return;
+          content.replaceChildren();
+          if (!attempts.length) {
+            content.textContent = 'No invitations recorded for this workplace.';
+            return;
+          }
+          const list = document.createElement('ol');
+          for (const attempt of attempts) {
+            const entry = document.createElement('li');
+            const issued = document.createElement('strong');
+            issued.textContent = `Issued ${formatEnrollmentTime(attempt.issued_at)}`;
+            const email = document.createElement('small');
+            const sendLabel = attempt.email_status === 'accepted' ? 'Email accepted for sending'
+              : attempt.email_status === 'failed' ? 'Email send failed' : 'Email send status unknown';
+            email.textContent = sendLabel + (attempt.email_status_at ? ` · ${formatEnrollmentTime(attempt.email_status_at)}` : '');
+            const outcome = document.createElement('small');
+            if (attempt.accepted_at) outcome.textContent = `Accepted ${formatEnrollmentTime(attempt.accepted_at)}`;
+            else if (attempt.revoked_at) outcome.textContent = `Revoked ${formatEnrollmentTime(attempt.revoked_at)}`;
+            else if (attempt.superseded_at) outcome.textContent = `Replaced ${formatEnrollmentTime(attempt.superseded_at)}`;
+            else if (Date.parse(attempt.expires_at) <= Date.now()) outcome.textContent = `Expired ${formatEnrollmentTime(attempt.expires_at)}`;
+            else outcome.textContent = `Awaiting acceptance · Expires ${formatEnrollmentTime(attempt.expires_at)}`;
+            entry.append(issued, email, outcome);
+            list.append(entry);
+          }
+          content.append(list);
+        } catch {
+          if (history.open && history.isConnected) content.textContent = 'Invitation history unavailable. Close and reopen to retry.';
+        }
+      });
+      item.append(history);
+    }
     workplaceRosterList.append(item);
   }
 }

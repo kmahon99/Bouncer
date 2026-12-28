@@ -1,6 +1,6 @@
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(34);
+select plan(38);
 
 insert into auth.users (id, email, email_confirmed_at) values
   ('41000000-0000-4000-8000-000000000001', 'invite-admin@example.test', now()),
@@ -142,5 +142,19 @@ reset role;
 select ok((select revoked_by = '41000000-0000-4000-8000-000000000001'::uuid and revoked_at is not null
   from public.employee_invitations where id = current_setting('test.pending_invitation_id')::uuid),
   'revocation retains the acting admin and timestamp');
+select ok(not has_function_privilege('anon', 'public.get_workplace_employee_invitation_history(uuid,uuid)', 'EXECUTE'),
+  'anonymous callers cannot read invitation history');
+set local role authenticated;
+select set_config('request.jwt.claim.sub', '41000000-0000-4000-8000-000000000001', true);
+select throws_ok($$select public.get_workplace_employee_invitation_history(
+  '43000000-0000-4000-8000-000000000002', '44000000-0000-4000-8000-000000000001')$$,
+  '42501', 'Workplace administrator access is required.', 'history is limited to assigned workplaces');
+select is((select count(*)::integer from public.get_workplace_employee_invitation_history(
+  '43000000-0000-4000-8000-000000000001', '44000000-0000-4000-8000-000000000001')),
+  2, 'history includes both the replaced and accepted invitation');
+select ok((select revoked_at is not null from public.get_workplace_employee_invitation_history(
+  '43000000-0000-4000-8000-000000000001', current_setting('test.new_employee')::uuid)),
+  'history includes the recorded revocation timestamp');
+reset role;
 select * from finish();
 rollback;

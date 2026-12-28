@@ -358,6 +358,12 @@ test('loads a site roster only for an assigned site and intersects it with site 
         });
         return response(200, 'new-employee');
       }
+      if (target.includes('/rpc/get_workplace_employee_invitation_history?')) {
+        assert.equal(options.headers.Authorization, 'Bearer access-token');
+        assert.equal(new URL(target).searchParams.get('p_workplace_id'), 'site-1');
+        assert.equal(new URL(target).searchParams.get('p_employee_id'), 'employee-2');
+        return response(200, [{ issued_at: '2026-12-11T10:00:00Z', email_status: 'failed' }]);
+      }
       if (target.includes('/rest/v1/employees') && target.includes('notification_permission_granted') && !permissionColumnsAvailable) {
         return response(400, { code: '42703', message: 'column device_installations.notification_permission_granted does not exist' });
       }
@@ -405,6 +411,9 @@ test('loads a site roster only for an assigned site and intersects it with site 
   const newEmployee = { fullName: 'New Employee', workEmail: 'new@example.test' };
   await assert.rejects(client.addWorkplaceEmployee('site-2', newEmployee), /assigned workplace/i);
   assert.equal(await client.addWorkplaceEmployee('site-1', newEmployee), 'new-employee');
+  await assert.rejects(client.loadEmployeeInvitationHistory('site-2', 'employee-2'), /assigned workplace/i);
+  assert.deepEqual(await client.loadEmployeeInvitationHistory('site-1', 'employee-2'),
+    [{ issued_at: '2026-12-11T10:00:00Z', email_status: 'failed' }]);
 
   const requestCount = requests.length;
   await assert.rejects(() => client.loadSiteEmployees('site-2'), /not assigned/i);

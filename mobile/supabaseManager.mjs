@@ -178,6 +178,15 @@ export function createSupabaseManagerClient({ url, publicKey, fetchImpl = fetch,
       });
     },
 
+    async loadEmployeeInvitationHistory(workplaceId, employeeId) {
+      const site = authorizedSites?.find((item) => item.id === workplaceId);
+      if (!site) throw new Error('Choose an assigned workplace.');
+      const query = new URLSearchParams({ p_workplace_id: workplaceId, p_employee_id: employeeId });
+      const history = await request(`/rest/v1/rpc/get_workplace_employee_invitation_history?${query}`, { authenticated: true });
+      if (!Array.isArray(history)) throw new Error('Invitation history could not be read.');
+      return history;
+    },
+
     async revokeEmployeeInvitation(workplaceId, employeeId, invitationId) {
       const site = authorizedSites?.find((item) => item.id === workplaceId);
       if (!site) throw new Error('Choose an assigned workplace.');
