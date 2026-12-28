@@ -34,10 +34,19 @@ export function filterIncidentRoster(roster, filter) {
   }
 }
 
-export function needsWorkplaceOnboardingFollowUp(employee) {
+const notificationPermissionMaxAgeMs = 24 * 60 * 60 * 1000;
+
+export function getNotificationPermissionFreshness(permission, asOf) {
+  const age = asOf - Date.parse(permission?.at ?? '');
+  if (typeof permission?.granted !== 'boolean' || !Number.isFinite(age) || age < 0) return 'unknown';
+  return age >= notificationPermissionMaxAgeMs ? 'stale' : 'recent';
+}
+
+export function needsWorkplaceOnboardingFollowUp(employee, asOf) {
   return employee.active && (
     !['accepted', 'account_linked'].includes(employee.onboarding.status) ||
     employee.androidRegistration.status !== 'active' ||
-    employee.androidRegistration.permission?.granted !== true
+    employee.androidRegistration.permission?.granted !== true ||
+    getNotificationPermissionFreshness(employee.androidRegistration.permission, asOf) !== 'recent'
   );
 }

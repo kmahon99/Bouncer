@@ -51,13 +51,18 @@ test('a recorded accountability outcome removes the exception action', () => {
   assert.equal(canManagerRecordException({ accountabilityStatus: 'unconfirmed' }), true);
 });
 test('flags active employees who still need an invitation, phone setup or permission follow-up', () => {
+  const checkedAt = '2026-12-28T12:00:00Z';
+  const now = Date.parse(checkedAt);
   const ready = {
     active: true,
     onboarding: { status: 'accepted' },
-    androidRegistration: { status: 'active', permission: { granted: true } },
+    androidRegistration: { status: 'active', permission: { granted: true, at: checkedAt } },
   };
-  assert.equal(needsWorkplaceOnboardingFollowUp(ready), false);
-  assert.equal(needsWorkplaceOnboardingFollowUp({ ...ready, onboarding: { status: 'account_linked' } }), false);
+  assert.equal(needsWorkplaceOnboardingFollowUp(ready, now), false);
+  assert.equal(needsWorkplaceOnboardingFollowUp({ ...ready, onboarding: { status: 'account_linked' } }, now), false);
+  assert.equal(needsWorkplaceOnboardingFollowUp(ready, now + 86_399_999), false);
+  assert.equal(needsWorkplaceOnboardingFollowUp(ready, now + 86_400_000), true);
+  assert.equal(needsWorkplaceOnboardingFollowUp(ready, now - 1), true);
   assert.equal(needsWorkplaceOnboardingFollowUp({ ...ready, onboarding: { status: 'awaiting_acceptance' } }), true);
   assert.equal(needsWorkplaceOnboardingFollowUp({ ...ready, androidRegistration: { status: 'none' } }), true);
   assert.equal(needsWorkplaceOnboardingFollowUp({ ...ready, androidRegistration: { status: 'active', permission: null } }), true);

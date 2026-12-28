@@ -1,5 +1,5 @@
 import { createSupabaseManagerClient, getWorkstationCheckInFreshness, WORKSTATION_CHECK_IN_STALE_MINUTES } from './supabaseManager.mjs';
-import { filterIncidentRoster, needsWorkplaceOnboardingFollowUp } from './manifestActions.mjs';
+import { filterIncidentRoster, getNotificationPermissionFreshness, needsWorkplaceOnboardingFollowUp } from './manifestActions.mjs';
 import { confirmIncidentDeclaration, createIncidentDeclarationReview } from './incidentDeclaration.mjs';
 
 const status = document.querySelector('#auth-status');
@@ -282,7 +282,8 @@ function renderWorkplaceRoster(employees) {
   }
   const active = employees.filter((employee) => employee.active);
   const registered = active.filter((employee) => employee.androidRegistration.status === 'active').length;
-  const followUp = active.filter(needsWorkplaceOnboardingFollowUp);
+  const asOf = Date.now();
+  const followUp = active.filter((employee) => needsWorkplaceOnboardingFollowUp(employee, asOf));
   const showingFollowUp = workplaceRosterFilter.value === 'follow_up';
   workplaceRosterStatus.textContent = showingFollowUp
     ? `Showing ${followUp.length} of ${active.length} active employees with onboarding follow-up needed.`
@@ -327,9 +328,14 @@ function renderWorkplaceRoster(employees) {
     if (employee.androidRegistration.status === 'active') {
       const permission = document.createElement('small');
       const evidence = employee.androidRegistration.permission;
-      permission.textContent = evidence
-        ? `Android notification permission last reported ${evidence.granted ? 'enabled' : 'disabled'} · ${formatEnrollmentTime(evidence.at)}`
-        : 'Android notification permission unknown';
+      const freshness = getNotificationPermissionFreshness(evidence, asOf);
+      if (freshness === 'unknown') {
+        permission.textContent = 'Android notification permission unknown';
+      } else {
+        const lastReported = evidence.granted ? 'enabled' : 'disabled';
+        const staleLabel = freshness === 'stale' ? ' · Report stale (24 hours or older)' : '';
+        permission.textContent = `Android notification permission last reported ${lastReported} · ${formatEnrollmentTime(evidence.at)}${staleLabel}`;
+      }
       item.append(permission);
     }
     if (employee.active && ['not_invited', 'awaiting_acceptance', 'expired', 'invalidated', 'revoked'].includes(employee.onboarding.status)) {
