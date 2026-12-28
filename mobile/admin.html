@@ -276,6 +276,12 @@
             </form>
             <p id="roster-status" class="roster-note" role="status">Select an assigned workplace to load its employee roster.</p>
             <button id="refresh-workplace-roster" type="button" disabled>Refresh employee roster</button>
+            <label id="workplace-roster-filter-control" hidden>
+              <select id="workplace-roster-filter" aria-label="Show workplace employees">
+                <option value="all">All employees</option>
+                <option value="follow_up">Onboarding follow-up needed</option>
+              </select>
+            </label>
             <ul id="roster-list" class="roster-list"></ul>
           </section>
           <section id="workspace-devices" class="enrollments workplace-section" aria-labelledby="workstation-enrollment-heading">

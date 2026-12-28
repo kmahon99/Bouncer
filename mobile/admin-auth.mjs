@@ -1,5 +1,5 @@
 import { createSupabaseManagerClient, getWorkstationCheckInFreshness, WORKSTATION_CHECK_IN_STALE_MINUTES } from './supabaseManager.mjs';
-import { filterIncidentRoster } from './manifestActions.mjs';
+import { filterIncidentRoster, needsWorkplaceOnboardingFollowUp } from './manifestActions.mjs';
 import { confirmIncidentDeclaration, createIncidentDeclarationReview } from './incidentDeclaration.mjs';
 
 const status = document.querySelector('#auth-status');
@@ -9,6 +9,10 @@ const submitButton = document.querySelector('#auth-submit');
 const workplaceRosterStatus = document.querySelector('#roster-status');
 const workplaceRosterList = document.querySelector('#roster-list');
 const workplaceRosterRefresh = document.querySelector('#refresh-workplace-roster');
+const workplaceRosterFilter = document.querySelector('#workplace-roster-filter');
+const workplaceRosterFilterControl = document.querySelector('#workplace-roster-filter-control');
+let workplaceEmployees = [];
+workplaceRosterFilter.addEventListener('change', () => renderWorkplaceRoster(workplaceEmployees));
 const addWorkplaceEmployeeForm = document.querySelector('#add-workplace-employee');
 const addWorkplaceEmployeeStatus = document.querySelector('#add-workplace-employee-status');
 const workstationRefresh = document.querySelector('#refresh-workstation-enrollments');
@@ -122,6 +126,9 @@ document.querySelector('#auth-signout').addEventListener('click', async () => {
   form.reset();
   form.hidden = false;
   workplaceRosterList.replaceChildren();
+  workplaceEmployees = [];
+  workplaceRosterFilter.value = 'all';
+  workplaceRosterFilterControl.hidden = true;
   workplaceRosterRefresh.disabled = true;
   workplaceRosterStatus.textContent = 'Select an assigned workplace to load its employee roster.';
   document.querySelector('#workstation-enrollment-list').replaceChildren();
@@ -148,6 +155,9 @@ document.querySelector('#admin-site-select').addEventListener('change', async (e
   renderIncidentDeclarationPanel();
   void refreshSiteIncidents(workplaceId);
   workplaceRosterList.replaceChildren();
+  workplaceEmployees = [];
+  workplaceRosterFilter.value = 'all';
+  workplaceRosterFilterControl.hidden = true;
   workplaceRosterRefresh.disabled = true;
   const workstationList = document.querySelector('#workstation-enrollment-list');
   workstationList.replaceChildren();
@@ -263,14 +273,20 @@ workstationRefresh.addEventListener('click', async () => {
 });
 
 function renderWorkplaceRoster(employees) {
+  workplaceEmployees = employees;
   workplaceRosterList.replaceChildren();
+  workplaceRosterFilterControl.hidden = employees.length === 0;
   if (!employees.length) {
     workplaceRosterStatus.textContent = 'No employees are associated with this workplace.';
     return;
   }
   const active = employees.filter((employee) => employee.active);
   const registered = active.filter((employee) => employee.androidRegistration.status === 'active').length;
-  workplaceRosterStatus.textContent = `${registered} of ${active.length} active employees have an active Android push registration. Phone reachability is unknown.`;
+  const followUp = active.filter(needsWorkplaceOnboardingFollowUp);
+  const showingFollowUp = workplaceRosterFilter.value === 'follow_up';
+  workplaceRosterStatus.textContent = showingFollowUp
+    ? `Showing ${followUp.length} of ${active.length} active employees with onboarding follow-up needed.`
+    : `${registered} of ${active.length} active employees have an active Android push registration. ${followUp.length} need onboarding follow-up. Phone reachability is unknown.`;
   const labels = {
     active: 'Active Android push registration',
     inactive: 'Inactive Android push registration',
@@ -286,7 +302,7 @@ function renderWorkplaceRoster(employees) {
     invalidated: 'Invitation no longer valid',
     revoked: 'Invitation revoked',
   };
-  for (const employee of employees) {
+  for (const employee of showingFollowUp ? followUp : employees) {
     const item = document.createElement('li');
     const name = document.createElement('strong');
     name.textContent = employee.name || 'Unnamed employee';

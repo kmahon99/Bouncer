@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { canManagerMarkSafe, canManagerRecordException, filterIncidentRoster, groupIncidentRoster } from './manifestActions.mjs';
+import { canManagerMarkSafe, canManagerRecordException, filterIncidentRoster, groupIncidentRoster, needsWorkplaceOnboardingFollowUp } from './manifestActions.mjs';
 
 test('roster groups keep follow-up separate from acknowledgement and recorded outcomes', () => {
   const safe = { accountabilityStatus: 'employee_reported_safe', responseStatus: 'unacknowledged' };
@@ -49,4 +49,18 @@ test('a recorded accountability outcome removes the exception action', () => {
     assert.equal(canManagerRecordException({ accountabilityStatus }), false);
   }
   assert.equal(canManagerRecordException({ accountabilityStatus: 'unconfirmed' }), true);
+});
+test('flags active employees who still need an invitation, phone setup or permission follow-up', () => {
+  const ready = {
+    active: true,
+    onboarding: { status: 'accepted' },
+    androidRegistration: { status: 'active', permission: { granted: true } },
+  };
+  assert.equal(needsWorkplaceOnboardingFollowUp(ready), false);
+  assert.equal(needsWorkplaceOnboardingFollowUp({ ...ready, onboarding: { status: 'account_linked' } }), false);
+  assert.equal(needsWorkplaceOnboardingFollowUp({ ...ready, onboarding: { status: 'awaiting_acceptance' } }), true);
+  assert.equal(needsWorkplaceOnboardingFollowUp({ ...ready, androidRegistration: { status: 'none' } }), true);
+  assert.equal(needsWorkplaceOnboardingFollowUp({ ...ready, androidRegistration: { status: 'active', permission: null } }), true);
+  assert.equal(needsWorkplaceOnboardingFollowUp({ ...ready, androidRegistration: { status: 'active', permission: { granted: false } } }), true);
+  assert.equal(needsWorkplaceOnboardingFollowUp({ ...ready, active: false, onboarding: { status: 'not_invited' } }), false);
 });

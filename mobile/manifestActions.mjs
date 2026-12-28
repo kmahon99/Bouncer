@@ -33,3 +33,11 @@ export function filterIncidentRoster(roster, filter) {
       return roster;
   }
 }
+
+export function needsWorkplaceOnboardingFollowUp(employee) {
+  return employee.active && (
+    !['accepted', 'account_linked'].includes(employee.onboarding.status) ||
+    employee.androidRegistration.status !== 'active' ||
+    employee.androidRegistration.permission?.granted !== true
+  );
+}
