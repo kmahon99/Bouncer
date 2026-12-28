@@ -35,6 +35,8 @@ test('hosted admin build includes authenticated tools and excludes local demo re
   assert.match(mailTemplate, /&amp;email={{ urlquery \.Email }}/);
   assert.match(inviteScript, /invitation\.get\('email'\)/);
   assert.match(inviteScript, /email\.readOnly = accountSetup/);
+  assert.match(inviteScript, /Your existing password stays the same/);
+  assert.match(inviteScript, /Accept invitation and join workplace/);
   assert.deepEqual(JSON.parse(await readFile(join(output, 'admin-config.json'), 'utf8')), {
     enabled: true, url: 'https://demo.example.test', publicKey: 'sb_publishable_test',
   });

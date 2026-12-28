@@ -31,6 +31,7 @@ async function prepareAcceptance() {
   const existingAccount = document.querySelector('#existing-account');
   const email = form.elements.namedItem('email');
   const password = form.elements.namedItem('password');
+  const submit = form.querySelector('button');
   let accountSetup = Boolean(tokenHash) && !existingAccountLink;
   let emailLinkSignIn = Boolean(tokenHash) && existingAccountLink;
   let verifiedForSetup = false;
@@ -46,8 +47,10 @@ async function prepareAcceptance() {
     password.hidden = emailLinkSignIn;
     password.disabled = emailLinkSignIn;
     password.required = !emailLinkSignIn;
+    submit.textContent = emailLinkSignIn ? 'Accept invitation and join workplace' : 'Accept invitation';
+    existingAccount.textContent = emailLinkSignIn ? 'Use your password instead' : 'Sign in with an existing password';
     status.textContent = accountSetup ? 'Choose a password for the work email that received your invitation.'
-      : emailLinkSignIn ? 'Accept this invitation with your existing Bouncer account.'
+      : emailLinkSignIn ? 'This email link verifies your existing Bouncer account. Your existing password stays the same.'
       : 'Sign in with the verified work email that received the invitation.';
   }
   form.hidden = false;
@@ -62,7 +65,6 @@ async function prepareAcceptance() {
   updateForm();
   form.addEventListener('submit', async (event) => {
     event.preventDefault();
-    const submit = form.querySelector('button');
     const { email, password } = Object.fromEntries(new FormData(form));
     form.elements.namedItem('password').value = '';
     submit.disabled = true;
