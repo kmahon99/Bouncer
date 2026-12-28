@@ -35,6 +35,8 @@ test('uses the manager identity for issuance and only sends to the database-sele
   assert.equal(calls[1].body.email, 'employee@example.test');
   assert.equal(new URL(calls[1].url).searchParams.get('redirect_to'),
     'https://portal.example.test/employee-invitation.html#token=' + token);
+  assert.match(calls[2].url, /\/rpc\/record_employee_invitation_email$/);
+  assert.deepEqual(calls[2].body, { p_token: token, p_status: 'accepted' });
 });
 
 test('does not contact Auth admin when workplace authorization fails', async () => {
@@ -49,9 +51,14 @@ test('does not contact Auth admin when workplace authorization fails', async () 
 
 test('reports email failure without exposing provider errors or invitation tokens', async () => {
   let calls = 0;
-  const response = await sendEmployeeInvitation(request(), settings, async () =>
-    ++calls === 1 ? Response.json({ token, email: 'employee@example.test' })
-      : Response.json({ message: token }, { status: 429 }));
+  const response = await sendEmployeeInvitation(request(), settings, async (_url, options) => {
+    calls += 1;
+    if (calls === 1) return Response.json({ token, email: 'employee@example.test' });
+    if (calls === 2) return Response.json({ message: token }, { status: 429 });
+    assert.deepEqual(JSON.parse(options.body), { p_token: token, p_status: 'failed' });
+    return Response.json({});
+  });
+  assert.equal(calls, 3);
   assert.equal(response.status, 502);
   assert.doesNotMatch(await response.text(), new RegExp(token));
 });

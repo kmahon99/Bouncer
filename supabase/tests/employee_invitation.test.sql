@@ -1,6 +1,6 @@
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(23);
+select plan(27);
 
 insert into auth.users (id, email, email_confirmed_at) values
   ('41000000-0000-4000-8000-000000000001', 'invite-admin@example.test', now()),
@@ -97,5 +97,17 @@ reset role;
 select ok((select full_name = 'New Employee' and work_email = 'new@example.test' and auth_user_id is null
   from public.employees where id = current_setting('test.new_employee')::uuid),
   'roster creation normalizes fields and does not provision an Auth account');
+select ok(not has_function_privilege('authenticated', 'public.record_employee_invitation_email(uuid,text)', 'EXECUTE'),
+  'browser users cannot record email send results');
+set local role service_role;
+select ok(public.record_employee_invitation_email(current_setting('test.invite')::uuid, 'accepted'),
+  'the sender can save an email send result');
+select is(public.record_employee_invitation_email(current_setting('test.invite')::uuid, 'failed'), false,
+  'a saved send result cannot be overwritten');
+reset role;
+set local role authenticated;
+select is((select email_status from public.get_workplace_employee_onboarding('43000000-0000-4000-8000-000000000001')
+  where employee_id = '44000000-0000-4000-8000-000000000001'), 'accepted', 'manager can see email status after refreshing');
+reset role;
 select * from finish();
 rollback;

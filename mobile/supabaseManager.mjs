@@ -449,6 +449,7 @@ export function createSupabaseManagerClient({ url, publicKey, fetchImpl = fetch,
             onboarding: {
               status: onboarding?.status ?? 'unknown',
               at: onboarding?.status === 'accepted' ? onboarding.accepted_at : onboarding?.issued_at ?? null,
+              ...(onboarding?.email_status ? { email: { status: onboarding.email_status, at: onboarding.email_status_at } } : {}),
             },
             androidRegistration: {
               status: newest ? (newest.active ? 'active' : 'inactive') : Array.isArray(registrations) ? 'none' : 'unknown',

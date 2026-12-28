@@ -40,11 +40,19 @@ export async function sendEmployeeInvitation(request, settings, fetchImpl = fetc
     acceptUrl.hash = new URLSearchParams({ token }).toString();
     const authInvite = new URL('/auth/v1/invite', projectUrl);
     authInvite.searchParams.set('redirect_to', acceptUrl.toString());
+    const serviceHeaders = { apikey: serviceKey, Authorization: `Bearer ${serviceKey}`, 'Content-Type': 'application/json' };
     const delivered = await fetchImpl(authInvite, {
       method: 'POST',
-      headers: { apikey: serviceKey, Authorization: `Bearer ${serviceKey}`, 'Content-Type': 'application/json' },
+      headers: serviceHeaders,
       body: JSON.stringify({ email }),
     });
+    // A transport error leaves the send result unknown. A write failure must
+    // not suggest that an already accepted email should be sent again.
+    await fetchImpl(new URL('/rest/v1/rpc/record_employee_invitation_email', projectUrl), {
+      method: 'POST',
+      headers: serviceHeaders,
+      body: JSON.stringify({ p_token: token, p_status: delivered.ok ? 'accepted' : 'failed' }),
+    }).catch(() => null);
     if (!delivered.ok) return reply(502, { message: 'Email was not sent. Check Auth email settings or whether the account already exists.' });
     return reply(200, { status: 'email_accepted' });
   } catch {

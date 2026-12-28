@@ -298,6 +298,15 @@ function renderWorkplaceRoster(employees) {
     registration.textContent = labels[employee.androidRegistration.status] +
       (employee.androidRegistration.at ? ` · Last registration activity ${formatEnrollmentTime(employee.androidRegistration.at)}` : '');
     item.append(name, details, onboarding, registration);
+    if (employee.onboarding.email || employee.onboarding.status === 'awaiting_acceptance') {
+      const email = document.createElement('small');
+      const evidence = employee.onboarding.email;
+      const label = evidence?.status === 'failed' ? 'Invitation email send failed'
+        : evidence?.status === 'accepted' ? 'Invitation email accepted for sending'
+          : 'Invitation email send status unknown';
+      email.textContent = label + (evidence?.at ? ` · ${formatEnrollmentTime(evidence.at)}` : '');
+      item.insertBefore(email, registration);
+    }
     if (employee.androidRegistration.status === 'active') {
       const permission = document.createElement('small');
       const evidence = employee.androidRegistration.permission;

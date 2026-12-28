@@ -326,7 +326,8 @@ test('loads a site roster only for an assigned site and intersects it with site 
       ]);
       if (target.includes('/rpc/get_workplace_employee_onboarding')) return response(200, [
         { employee_id: 'employee-1', status: 'account_linked' },
-        { employee_id: 'employee-2', status: 'awaiting_acceptance', issued_at: '2026-12-11T10:00:00Z' },
+        { employee_id: 'employee-2', status: 'awaiting_acceptance', issued_at: '2026-12-11T10:00:00Z',
+          email_status: 'failed', email_status_at: '2026-12-11T10:00:01Z' },
       ]);
       if (target.endsWith('/rpc/add_workplace_employee')) {
         assert.equal(options.method, 'POST');
@@ -363,7 +364,8 @@ test('loads a site roster only for an assigned site and intersects it with site 
       androidRegistration: { status: 'active', at: '2026-12-13T10:00:00Z',
         permission: { granted: false, at: '2026-12-13T11:00:00Z' } } },
     { id: 'employee-2', name: 'B. Employee', email: 'b@example.test', active: false,
-      onboarding: { status: 'awaiting_acceptance', at: '2026-12-11T10:00:00Z' },
+      onboarding: { status: 'awaiting_acceptance', at: '2026-12-11T10:00:00Z',
+        email: { status: 'failed', at: '2026-12-11T10:00:01Z' } },
       androidRegistration: { status: 'inactive', at: '2026-12-11T10:00:00Z', permission: null } },
     { id: 'employee-3', name: 'C. Employee', email: 'c@example.test', active: true,
       onboarding: { status: 'unknown', at: null },
