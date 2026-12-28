@@ -5,6 +5,7 @@ const status = document.querySelector('#invitation-status');
 const invitation = new URLSearchParams(window.location.hash.slice(1));
 const token = invitation.get('token');
 const tokenHash = invitation.get('auth_token');
+const existingAccountLink = invitation.get('auth_type') === 'email';
 const invitedEmail = invitation.get('email') ?? '';
 if (window.location.hash) {
   window.history.replaceState(null, '', window.location.pathname);
@@ -30,24 +31,31 @@ async function prepareAcceptance() {
   const existingAccount = document.querySelector('#existing-account');
   const email = form.elements.namedItem('email');
   const password = form.elements.namedItem('password');
-  let accountSetup = Boolean(tokenHash);
+  let accountSetup = Boolean(tokenHash) && !existingAccountLink;
+  let emailLinkSignIn = Boolean(tokenHash) && existingAccountLink;
   let verifiedForSetup = false;
   function updateForm() {
-    email.readOnly = accountSetup;
-    email.required = !accountSetup;
+    email.readOnly = accountSetup || emailLinkSignIn;
+    email.required = !email.readOnly;
     email.value = invitedEmail;
     email.placeholder = accountSetup && !invitedEmail ? 'Address from your invitation' : '';
     password.labels[0].textContent = accountSetup ? 'Create a Bouncer password' : 'Bouncer password';
     password.autocomplete = accountSetup ? 'new-password' : 'current-password';
     password.minLength = accountSetup ? 8 : 0;
+    password.labels[0].hidden = emailLinkSignIn;
+    password.hidden = emailLinkSignIn;
+    password.disabled = emailLinkSignIn;
+    password.required = !emailLinkSignIn;
     status.textContent = accountSetup ? 'Choose a password for the work email that received your invitation.'
+      : emailLinkSignIn ? 'Accept this invitation with your existing Bouncer account.'
       : 'Sign in with the verified work email that received the invitation.';
   }
   form.hidden = false;
-  existingAccount.hidden = !accountSetup;
+  existingAccount.hidden = !accountSetup && !emailLinkSignIn;
   existingAccount.addEventListener('click', async () => {
     await client.signOut();
     accountSetup = false;
+    emailLinkSignIn = false;
     existingAccount.hidden = true;
     updateForm();
   });
@@ -69,6 +77,8 @@ async function prepareAcceptance() {
         }
         await client.setInvitedEmployeePassword(password);
         passwordSaved = true;
+      } else if (emailLinkSignIn) {
+        await client.verifyEmployeeInvitationEmail(tokenHash, 'email');
       } else {
         await client.signIn({ email, password });
       }
@@ -84,6 +94,7 @@ async function prepareAcceptance() {
       } else {
         await client.signOut();
         accountSetup = false;
+        emailLinkSignIn = false;
         existingAccount.hidden = true;
         updateForm();
         status.textContent = 'Could not accept this invitation. Check your account details or ask your workplace admin for a new link.';

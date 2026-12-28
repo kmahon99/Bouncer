@@ -146,9 +146,9 @@ export function createSupabaseManagerClient({ url, publicKey, fetchImpl = fetch,
       });
     },
 
-    async verifyEmployeeInvitationEmail(tokenHash) {
+    async verifyEmployeeInvitationEmail(tokenHash, type = 'invite') {
       const verified = await request('/auth/v1/verify', {
-        method: 'POST', body: { token_hash: tokenHash, type: 'invite' },
+        method: 'POST', body: { token_hash: tokenHash, type },
       });
       session = normalizeSession(verified, now);
     },

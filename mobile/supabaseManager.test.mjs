@@ -300,6 +300,27 @@ test('accepts an invitation through the signed-in employee session without loadi
   assert.equal(await client.acceptEmployeeInvitation(token), 'employee-1');
 });
 
+test('an existing employee accepts with a verified email link and no password update', async () => {
+  const calls = [];
+  const client = createSupabaseManagerClient({
+    ...publicConfig,
+    fetchImpl: async (url, options) => {
+      const path = new URL(url).pathname;
+      calls.push(path);
+      if (path === '/auth/v1/verify') {
+        assert.deepEqual(JSON.parse(options.body), { token_hash: 'existing-account-email-token', type: 'email' });
+        return response(200, { access_token: 'existing-access', refresh_token: 'existing-refresh', expires_in: 3600 });
+      }
+      assert.equal(path, '/rest/v1/rpc/accept_employee_invitation');
+      assert.equal(options.headers.Authorization, 'Bearer existing-access');
+      return response(200, 'employee-1');
+    },
+  });
+  await client.verifyEmployeeInvitationEmail('existing-account-email-token', 'email');
+  assert.equal(await client.acceptEmployeeInvitation('replacement-token'), 'employee-1');
+  assert.deepEqual(calls, ['/auth/v1/verify', '/rest/v1/rpc/accept_employee_invitation']);
+});
+
 test('loads a site roster only for an assigned site and intersects it with site employee associations', async () => {
   const requests = [];
   let permissionColumnsAvailable = true;

@@ -34,9 +34,13 @@ Apply the employee invitation migrations and deploy the `send-employee-invitatio
 
 Configure custom SMTP in Supabase Auth for delivery to non-team addresses. Install [the Bouncer invite template](../supabase/templates/employee-invite.html) as the project's Invite user template and allow the portal employee invitation redirect including its token fragment. Keep the allowlist scoped to the specific portal and invitation path. Keep public signup disabled and turn off mail-provider link tracking for Auth emails.
 
-Use a new synthetic employee with a deliverable email on the roster. Send from the portal and check that the received link keeps both tokens in the fragment of `/employee-invitation.html`. Open it, choose a password, then sign into Android and register the phone. The roster should show acceptance independently of phone registration. Supabase Auth can reject sending an invite to an existing confirmed account; the acceptance page still supports password sign-in for separately issued links. A mail submission response is separate from mailbox receipt.
+Use a new synthetic employee with a deliverable email on the roster. Send from the portal and check that the received link keeps both tokens in the fragment of `/employee-invitation.html`. Open it, choose a password, then sign into Android and register the phone. The roster should show acceptance independently of phone registration. A mail submission response is separate from mailbox receipt.
+
+For existing confirmed accounts, deploy the updated invitation Edge Function and portal and install [the replacement-invitation branch](../supabase/templates/employee-invite-existing-account.html) in the Magic Link template. Keep the exact acceptance-page prefix aligned with the portal origin and preserve any existing non-invitation template in the `else` branch. The function requests an existing-account email OTP only for the Auth duplicate-email response, with account creation disabled. Verify that a confirmed but unlinked synthetic employee receives the replacement link, accepts from the page, and can still sign into Android with their original password. No database migration is needed.
 
 Local smoke test: a temporary Supabase Auth container used the tracked template and the local Mailpit service. With the exact portal acceptance page in the Auth redirect allowlist, the captured email retained both fragment parameters. Auth accepted the email token, saved a password, and signed in with that password. This exercised the Auth and template path separately from the portal, roster linkage, and Android registration.
+
+Local replacement smoke test: Supabase Auth returned `email_exists` for an already confirmed synthetic account. The replacement template rendered in Mailpit, its email token authenticated the same Auth user, and password sign-in still worked with the original credentials.
 
 ## Signed Android APK
 

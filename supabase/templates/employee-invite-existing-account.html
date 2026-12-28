@@ -1,0 +1,11 @@
+{{ $prefix := "https://bouncer-demo-admin.onrender.com/employee-invitation.html#token=" }}
+{{ $redirect := .RedirectTo }}
+{{ if and (ge (len $redirect) (len $prefix)) (eq (slice $redirect 0 (len $prefix)) $prefix) }}
+<h2>Join your workplace in Bouncer</h2>
+<p>Use your existing Bouncer account to accept this invitation.</p>
+<p><a href="{{ .RedirectTo }}&amp;auth_token={{ .TokenHash }}&amp;email={{ urlquery .Email }}&amp;auth_type=email">Accept invitation</a></p>
+{{ else }}
+<h2>Magic Link</h2>
+<p>Follow this link to sign in:</p>
+<p><a href="{{ .ConfirmationURL }}">Log In</a></p>
+{{ end }}

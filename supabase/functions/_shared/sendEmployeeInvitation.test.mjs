@@ -49,6 +49,23 @@ test('does not contact Auth admin when workplace authorization fails', async () 
   assert.equal(calls, 1);
 });
 
+test('sends an existing account a sign-in link without creating another Auth user', async () => {
+  const calls = [];
+  const response = await sendEmployeeInvitation(request(), settings, async (url, options) => {
+    calls.push({ url: new URL(url), headers: options.headers, body: JSON.parse(options.body) });
+    if (calls.length === 1) return Response.json({ token, email: 'employee@example.test' });
+    if (calls.length === 2) return Response.json({ error_code: 'user_already_exists' }, { status: 422 });
+    return Response.json({});
+  });
+  assert.equal(response.status, 200);
+  assert.equal(calls[2].url.pathname, '/auth/v1/otp');
+  assert.equal(calls[2].headers.apikey, 'public-key');
+  assert.equal(calls[2].headers.Authorization, undefined);
+  assert.equal(calls[2].url.searchParams.get('redirect_to'), 'https://portal.example.test/employee-invitation.html#token=' + token);
+  assert.deepEqual(calls[2].body, { email: 'employee@example.test', create_user: false });
+  assert.deepEqual(calls[3].body, { p_token: token, p_status: 'accepted' });
+});
+
 test('reports email failure without exposing provider errors or invitation tokens', async () => {
   let calls = 0;
   const response = await sendEmployeeInvitation(request(), settings, async (_url, options) => {

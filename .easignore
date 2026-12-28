@@ -1,0 +1,25 @@
+# The Expo app is under mobile/. Keep other workspace projects out of its archive.
+/*
+!/mobile
+
+# Expo generates native projects on the build runner.
+/mobile/android/
+/mobile/ios/
+**/node_modules/
+**/.expo/
+**/dist/
+**/web-build/
+**/*.tsbuildinfo
+**/.env*
+**/.npmrc
+**/*.pem
+**/*.key
+**/*.p8
+**/*.p12
+**/*.pfx
+**/*.jks
+**/*.keystore
+**/*.mobileprovision
+**/service-account*.json
+**/*serviceAccount*.json
+**/firebase-adminsdk*.json
