@@ -29,6 +29,7 @@ test('hosted admin build includes authenticated tools and excludes local demo re
   assert.doesNotMatch(html, /Local synthetic test controls|Declare a local demo incident|\/api\/incidents|id="declare-form"/);
   const invitation = await readFile(join(output, 'employee-invitation.html'), 'utf8');
   assert.match(invitation, /name="referrer" content="no-referrer"/);
+  assert.match(invitation, /\[hidden\]\s*\{\s*display:\s*none\s*!important/);
   assert.match(invitation, /src="\.\/employee-invitation\.mjs"/);
   const inviteScript = await readFile(join(output, 'employee-invitation.mjs'), 'utf8');
   const mailTemplate = await readFile(new URL('../supabase/templates/employee-invite.html', import.meta.url), 'utf8');
