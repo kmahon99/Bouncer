@@ -7,6 +7,7 @@ const token = invitation.get('token');
 const tokenHash = invitation.get('auth_token');
 const existingAccountLink = invitation.get('auth_type') === 'email';
 const invitedEmail = invitation.get('email') ?? '';
+const inactiveInvitationMessage = 'This invitation is no longer available. Ask your workplace admin for a new link.';
 if (window.location.hash) {
   window.history.replaceState(null, '', window.location.pathname);
 }
@@ -23,6 +24,10 @@ async function prepareAcceptance() {
     const response = await fetch('./admin-config.json', { cache: 'no-store' });
     if (!response.ok) throw new Error('Configuration unavailable');
     client = createSupabaseManagerClient(await response.json());
+    if (!await client.isEmployeeInvitationPending(token)) {
+      status.textContent = inactiveInvitationMessage;
+      return;
+    }
   } catch {
     status.textContent = 'Bouncer is unavailable. Reopen your invitation link and try again later.';
     return;
@@ -72,6 +77,20 @@ async function prepareAcceptance() {
     status.textContent = 'Accepting your invitation…';
     let passwordSaved = false;
     try {
+      let pending;
+      try {
+        pending = await client.isEmployeeInvitationPending(token);
+      } catch {
+        status.textContent = 'Bouncer could not check the invitation. Try again in a moment.';
+        return;
+      }
+      if (!pending) {
+        form.hidden = true;
+        existingAccount.hidden = true;
+        status.textContent = inactiveInvitationMessage;
+        await client.signOut();
+        return;
+      }
       if (accountSetup) {
         if (!verifiedForSetup) {
           await client.verifyEmployeeInvitationEmail(tokenHash);

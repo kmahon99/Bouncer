@@ -300,6 +300,20 @@ test('accepts an invitation through the signed-in employee session without loadi
   assert.equal(await client.acceptEmployeeInvitation(token), 'employee-1');
 });
 
+test('checks invitation availability without signing in and sends the token in the request body', async () => {
+  const client = createSupabaseManagerClient({
+    ...publicConfig,
+    fetchImpl: async (url, options) => {
+      assert.equal(String(url), `${publicConfig.url}/rest/v1/rpc/is_employee_invitation_pending`);
+      assert.equal(options.method, 'POST');
+      assert.equal(options.headers.Authorization, undefined);
+      assert.deepEqual(JSON.parse(options.body), { p_token: 'test-invitation' });
+      return response(200, false);
+    },
+  });
+  assert.equal(await client.isEmployeeInvitationPending('test-invitation'), false);
+});
+
 test('an existing employee accepts with a verified email link and no password update', async () => {
   const calls = [];
   const client = createSupabaseManagerClient({

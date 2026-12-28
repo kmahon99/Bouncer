@@ -140,6 +140,14 @@ export function createSupabaseManagerClient({ url, publicKey, fetchImpl = fetch,
       return { email: result.user?.email ?? email.trim().toLowerCase() };
     },
 
+    async isEmployeeInvitationPending(token) {
+      const pending = await request('/rest/v1/rpc/is_employee_invitation_pending', {
+        method: 'POST', body: { p_token: token },
+      });
+      if (typeof pending !== 'boolean') throw new Error('Invitation status unavailable.');
+      return pending;
+    },
+
     async acceptEmployeeInvitation(token) {
       return request('/rest/v1/rpc/accept_employee_invitation', {
         method: 'POST', authenticated: true, body: { p_token: token },

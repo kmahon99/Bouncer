@@ -1,6 +1,6 @@
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(38);
+select plan(42);
 
 insert into auth.users (id, email, email_confirmed_at) values
   ('41000000-0000-4000-8000-000000000001', 'invite-admin@example.test', now()),
@@ -45,6 +45,12 @@ end;
 $$;
 select is(current_setting('test.invited_email'), 'invite-employee@example.test',
   'email recipient comes from the authorized roster record');
+set local role anon;
+select ok(public.is_employee_invitation_pending(current_setting('test.invite')::uuid),
+  'a valid invitation can be checked before account setup');
+select is(public.is_employee_invitation_pending('12345678-1234-4234-8234-123456789012'), false,
+  'an unknown token yields only a negative result');
+set local role authenticated;
 select is((select status from public.get_workplace_employee_onboarding('43000000-0000-4000-8000-000000000001')),
   'awaiting_acceptance', 'issued invitation is awaiting acceptance');
 select set_config('request.jwt.claim.sub', '41000000-0000-4000-8000-000000000003', true);
@@ -53,6 +59,9 @@ select throws_ok($$select public.accept_employee_invitation(current_setting('tes
 
 reset role;
 update public.employee_invitations set issued_at = now() - interval '2 days', expires_at = now() - interval '1 day';
+set local role anon;
+select is(public.is_employee_invitation_pending(current_setting('test.invite')::uuid), false,
+  'an expired link fails the preflight');
 set local role authenticated;
 select set_config('request.jwt.claim.sub', '41000000-0000-4000-8000-000000000001', true);
 select is((select status from public.get_workplace_employee_onboarding('43000000-0000-4000-8000-000000000001')),
@@ -142,6 +151,10 @@ reset role;
 select ok((select revoked_by = '41000000-0000-4000-8000-000000000001'::uuid and revoked_at is not null
   from public.employee_invitations where id = current_setting('test.pending_invitation_id')::uuid),
   'revocation retains the acting admin and timestamp');
+set local role anon;
+select is(public.is_employee_invitation_pending(current_setting('test.new_invite')::uuid), false,
+  'a revoked link fails the preflight without signing in');
+reset role;
 select ok(not has_function_privilege('anon', 'public.get_workplace_employee_invitation_history(uuid,uuid)', 'EXECUTE'),
   'anonymous callers cannot read invitation history');
 set local role authenticated;
