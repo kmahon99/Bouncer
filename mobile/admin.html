@@ -102,6 +102,9 @@
       .workplace-section { margin-top: 20px; scroll-margin-top: 16px; }
       .workplace-section:target { border-color: #67979a; }
       .roster > p[role="status"], .roster > button { margin-inline: 16px; }
+      .roster > .auth-form { margin: 0 16px 16px; }
+      #add-workplace-employee-status { grid-column: 1 / -1; margin: 0; }
+      #add-workplace-employee-status:empty { display: none; }
       .roster > .policy { margin-inline: 16px; }
       .policy label + label, #policy-fields > label:not(:first-child) { margin-top: 12px; }
       .policy-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-block: 12px; }
@@ -265,6 +268,12 @@
           </section>
           <section id="workspace-employees" class="roster workplace-section" aria-labelledby="roster-heading">
             <h3 id="roster-heading">Workplace employees</h3>
+            <form id="add-workplace-employee" class="auth-form" hidden>
+              <label>Full name<input name="fullName" type="text" maxlength="160" required /></label>
+              <label>Work email<input name="workEmail" type="email" maxlength="254" required /></label>
+              <button type="submit">Add employee and send invitation</button>
+              <p id="add-workplace-employee-status" role="status"></p>
+            </form>
             <p id="roster-status" class="roster-note" role="status">Select an assigned workplace to load its employee roster.</p>
             <button id="refresh-workplace-roster" type="button" disabled>Refresh employee roster</button>
             <ul id="roster-list" class="roster-list"></ul>

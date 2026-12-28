@@ -9,6 +9,8 @@ const submitButton = document.querySelector('#auth-submit');
 const workplaceRosterStatus = document.querySelector('#roster-status');
 const workplaceRosterList = document.querySelector('#roster-list');
 const workplaceRosterRefresh = document.querySelector('#refresh-workplace-roster');
+const addWorkplaceEmployeeForm = document.querySelector('#add-workplace-employee');
+const addWorkplaceEmployeeStatus = document.querySelector('#add-workplace-employee-status');
 const workstationRefresh = document.querySelector('#refresh-workstation-enrollments');
 const workstationStatus = document.querySelector('#workstation-enrollment-status');
 const workstationRefreshTime = document.querySelector('#workstation-refresh-time');
@@ -110,6 +112,9 @@ form.addEventListener('submit', async (event) => {
 });
 
 document.querySelector('#auth-signout').addEventListener('click', async () => {
+  addWorkplaceEmployeeForm.reset();
+  addWorkplaceEmployeeForm.hidden = true;
+  addWorkplaceEmployeeStatus.textContent = '';
   incidentRosterFilter.value = 'all';
   void refreshSiteIncidents('');
   await client?.signOut();
@@ -133,6 +138,9 @@ document.querySelector('#admin-site-select').addEventListener('change', async (e
   const siteSelect = event.currentTarget;
   const selectedSite = siteSelect.selectedOptions[0];
   const workplaceId = siteSelect.value;
+  addWorkplaceEmployeeForm.reset();
+  addWorkplaceEmployeeForm.hidden = !workplaceId;
+  addWorkplaceEmployeeStatus.textContent = '';
   incidentRosterFilter.value = 'all';
   sitePolicies = [];
   activeSupabaseIncidentExists = false;
@@ -200,6 +208,39 @@ workplaceRosterRefresh.addEventListener('click', async () => {
     }
   } finally {
     if (siteSelect.selectedOptions[0] === selectedSite) workplaceRosterRefresh.disabled = false;
+  }
+});
+
+addWorkplaceEmployeeForm.addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const siteSelect = document.querySelector('#admin-site-select');
+  const workplace = siteSelect.selectedOptions[0];
+  if (!workplace?.value) return;
+  const submit = addWorkplaceEmployeeForm.querySelector('button[type="submit"]');
+  if (submit.disabled) return;
+  const input = Object.fromEntries(new FormData(addWorkplaceEmployeeForm));
+  const isCurrent = () => siteSelect.selectedOptions[0] === workplace && !addWorkplaceEmployeeForm.hidden;
+  submit.disabled = true;
+  addWorkplaceEmployeeStatus.textContent = 'Adding employee…';
+  let employeeId;
+  try {
+    employeeId = await client.addWorkplaceEmployee(workplace.value, input);
+    if (isCurrent()) {
+      addWorkplaceEmployeeForm.reset();
+      addWorkplaceEmployeeStatus.textContent = 'Employee added. Sending invitation…';
+    }
+    await client.sendEmployeeInvitation(workplace.value, employeeId);
+    if (isCurrent()) addWorkplaceEmployeeStatus.textContent = 'Employee added. Invitation email accepted for sending.';
+  } catch (error) {
+    if (isCurrent()) {
+      const message = error instanceof Error ? error.message : 'The request failed.';
+      addWorkplaceEmployeeStatus.textContent = employeeId
+        ? `Employee added. Invitation send could not be confirmed. ${message} Use the employee’s roster entry to retry.`
+        : message;
+    }
+  } finally {
+    if (employeeId && isCurrent()) workplaceRosterRefresh.click();
+    submit.disabled = false;
   }
 });
 

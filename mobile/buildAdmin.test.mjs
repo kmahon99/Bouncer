@@ -24,6 +24,8 @@ test('hosted admin build includes authenticated tools and excludes local demo re
     assert.match(html, new RegExp(`id="${section}"`));
   }
   assert.match(html, /policy-use-current-location/);
+  assert.match(html, /id="add-workplace-employee"/);
+  assert.match(html, /Add employee and send invitation/);
   assert.doesNotMatch(html, /Local synthetic test controls|Declare a local demo incident|\/api\/incidents|id="declare-form"/);
   const invitation = await readFile(join(output, 'employee-invitation.html'), 'utf8');
   assert.match(invitation, /name="referrer" content="no-referrer"/);

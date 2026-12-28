@@ -1,6 +1,6 @@
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(16);
+select plan(23);
 
 insert into auth.users (id, email, email_confirmed_at) values
   ('41000000-0000-4000-8000-000000000001', 'invite-admin@example.test', now()),
@@ -79,6 +79,23 @@ set local role authenticated;
 select set_config('request.jwt.claim.sub', '41000000-0000-4000-8000-000000000001', true);
 select is((select status from public.get_workplace_employee_onboarding('43000000-0000-4000-8000-000000000001')),
   'accepted', 'manager can see acceptance independently of phone registration');
+select ok(not has_function_privilege('anon', 'public.add_workplace_employee(uuid,text,text)', 'EXECUTE'),
+  'anonymous callers cannot add employees');
+select throws_ok($$select public.add_workplace_employee('43000000-0000-4000-8000-000000000002', 'New Employee', 'new@example.test')$$,
+  '42501', 'Workplace administrator access is required.', 'unassigned workplace cannot be changed');
+select throws_ok($$select public.add_workplace_employee('43000000-0000-4000-8000-000000000001', 'New Employee', 'invalid')$$,
+  '22023', 'Enter a valid work email address.', 'invalid email is rejected');
+select set_config('test.new_employee', public.add_workplace_employee(
+  '43000000-0000-4000-8000-000000000001', ' New Employee ', ' New@Example.Test ')::text, true);
+select throws_ok($$select public.add_workplace_employee('43000000-0000-4000-8000-000000000001', 'Duplicate', 'NEW@EXAMPLE.TEST')$$,
+  '23505', 'This work email is already on the organization roster.', 'normalized duplicates are rejected');
+select is((select status from public.get_workplace_employee_onboarding('43000000-0000-4000-8000-000000000001')
+  where employee_id = current_setting('test.new_employee')::uuid), 'not_invited', 'new roster entry is visible before an invite is sent');
+select is(public.prepare_employee_invitation_email('43000000-0000-4000-8000-000000000001',
+  current_setting('test.new_employee')::uuid) ->> 'email', 'new@example.test', 'existing invitation flow accepts the new roster entry');
 reset role;
+select ok((select full_name = 'New Employee' and work_email = 'new@example.test' and auth_user_id is null
+  from public.employees where id = current_setting('test.new_employee')::uuid),
+  'roster creation normalizes fields and does not provision an Auth account');
 select * from finish();
 rollback;

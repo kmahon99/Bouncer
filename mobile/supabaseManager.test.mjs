@@ -305,7 +305,7 @@ test('loads a site roster only for an assigned site and intersects it with site 
   let permissionColumnsAvailable = true;
   const client = createSupabaseManagerClient({
     ...publicConfig,
-    fetchImpl: async (url) => {
+    fetchImpl: async (url, options) => {
       const target = String(url);
       requests.push(target);
       if (target.includes('grant_type=password')) return response(200, {
@@ -328,6 +328,14 @@ test('loads a site roster only for an assigned site and intersects it with site 
         { employee_id: 'employee-1', status: 'account_linked' },
         { employee_id: 'employee-2', status: 'awaiting_acceptance', issued_at: '2026-12-11T10:00:00Z' },
       ]);
+      if (target.endsWith('/rpc/add_workplace_employee')) {
+        assert.equal(options.method, 'POST');
+        assert.equal(options.headers.Authorization, 'Bearer access-token');
+        assert.deepEqual(JSON.parse(options.body), {
+          p_workplace_id: 'site-1', p_full_name: 'New Employee', p_work_email: 'new@example.test',
+        });
+        return response(200, 'new-employee');
+      }
       if (target.includes('/rest/v1/employees') && target.includes('notification_permission_granted') && !permissionColumnsAvailable) {
         return response(400, { code: '42703', message: 'column device_installations.notification_permission_granted does not exist' });
       }
@@ -371,6 +379,9 @@ test('loads a site roster only for an assigned site and intersects it with site 
   const beforeMigration = await client.loadSiteEmployees('site-1');
   assert.equal(beforeMigration[0].androidRegistration.status, 'active');
   assert.equal(beforeMigration[0].androidRegistration.permission, null);
+  const newEmployee = { fullName: 'New Employee', workEmail: 'new@example.test' };
+  await assert.rejects(client.addWorkplaceEmployee('site-2', newEmployee), /assigned workplace/i);
+  assert.equal(await client.addWorkplaceEmployee('site-1', newEmployee), 'new-employee');
 
   const requestCount = requests.length;
   await assert.rejects(() => client.loadSiteEmployees('site-2'), /not assigned/i);

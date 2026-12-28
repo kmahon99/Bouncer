@@ -159,6 +159,17 @@ export function createSupabaseManagerClient({ url, publicKey, fetchImpl = fetch,
       });
     },
 
+    async addWorkplaceEmployee(workplaceId, { fullName, workEmail }) {
+      const site = authorizedSites?.find((item) => item.id === workplaceId);
+      if (!site) throw new Error('Choose an assigned workplace.');
+      const employeeId = await request('/rest/v1/rpc/add_workplace_employee', {
+        method: 'POST', authenticated: true,
+        body: { p_workplace_id: workplaceId, p_full_name: fullName, p_work_email: workEmail },
+      });
+      if (typeof employeeId !== 'string' || !employeeId) throw new Error('The roster did not return an employee ID.');
+      return employeeId;
+    },
+
     async sendEmployeeInvitation(workplaceId, employeeId) {
       const site = authorizedSites?.find((item) => item.id === workplaceId);
       if (!site) throw new Error('Choose an assigned workplace.');
