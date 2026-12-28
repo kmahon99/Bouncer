@@ -42,11 +42,29 @@ export function getNotificationPermissionFreshness(permission, asOf) {
   return age >= notificationPermissionMaxAgeMs ? 'stale' : 'recent';
 }
 
-export function needsWorkplaceOnboardingFollowUp(employee, asOf) {
-  return employee.active && (
-    !['accepted', 'account_linked'].includes(employee.onboarding.status) ||
-    employee.androidRegistration.status !== 'active' ||
-    employee.androidRegistration.permission?.granted !== true ||
-    getNotificationPermissionFreshness(employee.androidRegistration.permission, asOf) !== 'recent'
-  );
+const invitationFollowUp = {
+  not_invited: 'Send the employee an invitation.',
+  awaiting_acceptance: 'Ask the employee to accept their invitation.',
+  revoked: 'Send a new invitation if this employee still needs access.',
+  expired: 'Send the employee a new invitation.',
+  invalidated: 'Verify the work email and send a new invitation.',
+};
+
+export function getWorkplaceOnboardingFollowUp(employee, asOf) {
+  if (!employee.active) return null;
+  const { onboarding, androidRegistration } = employee;
+  if (!['accepted', 'account_linked'].includes(onboarding.status)) {
+    if (onboarding.status === 'awaiting_acceptance' && onboarding.email?.status === 'failed') {
+      return 'Retry the invitation email.';
+    }
+    return invitationFollowUp[onboarding.status] ?? 'Refresh the roster to check the invitation status.';
+  }
+  if (androidRegistration.status === 'unknown') return 'Refresh the roster to check phone registration.';
+  if (androidRegistration.status !== 'active') return 'Ask the employee to sign in to Bouncer on Android and register their phone.';
+
+  const freshness = getNotificationPermissionFreshness(androidRegistration.permission, asOf);
+  if (freshness === 'unknown') return 'Ask the employee to open Bouncer so it can report notification permission.';
+  if (freshness === 'stale') return 'Ask the employee to reopen Bouncer for a fresh permission report.';
+  if (!androidRegistration.permission.granted) return 'Ask the employee to enable Bouncer notifications in Android settings and reopen the app.';
+  return null;
 }

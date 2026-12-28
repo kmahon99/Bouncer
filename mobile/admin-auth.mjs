@@ -1,5 +1,5 @@
 import { createSupabaseManagerClient, getWorkstationCheckInFreshness, WORKSTATION_CHECK_IN_STALE_MINUTES } from './supabaseManager.mjs';
-import { filterIncidentRoster, getNotificationPermissionFreshness, needsWorkplaceOnboardingFollowUp } from './manifestActions.mjs';
+import { filterIncidentRoster, getNotificationPermissionFreshness, getWorkplaceOnboardingFollowUp } from './manifestActions.mjs';
 import { confirmIncidentDeclaration, createIncidentDeclarationReview } from './incidentDeclaration.mjs';
 
 const status = document.querySelector('#auth-status');
@@ -283,11 +283,15 @@ function renderWorkplaceRoster(employees) {
   const active = employees.filter((employee) => employee.active);
   const registered = active.filter((employee) => employee.androidRegistration.status === 'active').length;
   const asOf = Date.now();
-  const followUp = active.filter((employee) => needsWorkplaceOnboardingFollowUp(employee, asOf));
+  const followUp = new Map();
+  for (const employee of active) {
+    const action = getWorkplaceOnboardingFollowUp(employee, asOf);
+    if (action) followUp.set(employee, action);
+  }
   const showingFollowUp = workplaceRosterFilter.value === 'follow_up';
   workplaceRosterStatus.textContent = showingFollowUp
-    ? `Showing ${followUp.length} of ${active.length} active employees with onboarding follow-up needed.`
-    : `${registered} of ${active.length} active employees have an active Android push registration. ${followUp.length} need onboarding follow-up. Phone reachability is unknown.`;
+    ? `Showing ${followUp.size} of ${active.length} active employees with onboarding follow-up needed.`
+    : `${registered} of ${active.length} active employees have an active Android push registration. ${followUp.size} need onboarding follow-up. Phone reachability is unknown.`;
   const labels = {
     active: 'Active Android push registration',
     inactive: 'Inactive Android push registration',
@@ -303,7 +307,7 @@ function renderWorkplaceRoster(employees) {
     invalidated: 'Invitation no longer valid',
     revoked: 'Invitation revoked',
   };
-  for (const employee of showingFollowUp ? followUp : employees) {
+  for (const employee of showingFollowUp ? followUp.keys() : employees) {
     const item = document.createElement('li');
     const name = document.createElement('strong');
     name.textContent = employee.name || 'Unnamed employee';
@@ -316,6 +320,11 @@ function renderWorkplaceRoster(employees) {
     registration.textContent = labels[employee.androidRegistration.status] +
       (employee.androidRegistration.at ? ` · Last registration activity ${formatEnrollmentTime(employee.androidRegistration.at)}` : '');
     item.append(name, details, onboarding, registration);
+    if (showingFollowUp) {
+      const action = document.createElement('p');
+      action.textContent = followUp.get(employee);
+      item.insertBefore(action, onboarding);
+    }
     if (employee.onboarding.email || employee.onboarding.status === 'awaiting_acceptance') {
       const email = document.createElement('small');
       const evidence = employee.onboarding.email;

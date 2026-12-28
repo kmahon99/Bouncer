@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { canManagerMarkSafe, canManagerRecordException, filterIncidentRoster, groupIncidentRoster, needsWorkplaceOnboardingFollowUp } from './manifestActions.mjs';
+import { canManagerMarkSafe, canManagerRecordException, filterIncidentRoster, getWorkplaceOnboardingFollowUp, groupIncidentRoster } from './manifestActions.mjs';
 
 test('roster groups keep follow-up separate from acknowledgement and recorded outcomes', () => {
   const safe = { accountabilityStatus: 'employee_reported_safe', responseStatus: 'unacknowledged' };
@@ -58,14 +58,20 @@ test('flags active employees who still need an invitation, phone setup or permis
     onboarding: { status: 'accepted' },
     androidRegistration: { status: 'active', permission: { granted: true, at: checkedAt } },
   };
-  assert.equal(needsWorkplaceOnboardingFollowUp(ready, now), false);
-  assert.equal(needsWorkplaceOnboardingFollowUp({ ...ready, onboarding: { status: 'account_linked' } }, now), false);
-  assert.equal(needsWorkplaceOnboardingFollowUp(ready, now + 86_399_999), false);
-  assert.equal(needsWorkplaceOnboardingFollowUp(ready, now + 86_400_000), true);
-  assert.equal(needsWorkplaceOnboardingFollowUp(ready, now - 1), true);
-  assert.equal(needsWorkplaceOnboardingFollowUp({ ...ready, onboarding: { status: 'awaiting_acceptance' } }), true);
-  assert.equal(needsWorkplaceOnboardingFollowUp({ ...ready, androidRegistration: { status: 'none' } }), true);
-  assert.equal(needsWorkplaceOnboardingFollowUp({ ...ready, androidRegistration: { status: 'active', permission: null } }), true);
-  assert.equal(needsWorkplaceOnboardingFollowUp({ ...ready, androidRegistration: { status: 'active', permission: { granted: false } } }), true);
-  assert.equal(needsWorkplaceOnboardingFollowUp({ ...ready, active: false, onboarding: { status: 'not_invited' } }), false);
+  assert.equal(getWorkplaceOnboardingFollowUp(ready, now), null);
+  assert.equal(getWorkplaceOnboardingFollowUp({ ...ready, onboarding: { status: 'account_linked' } }, now), null);
+  assert.equal(getWorkplaceOnboardingFollowUp(ready, now + 86_399_999), null);
+  assert.equal(getWorkplaceOnboardingFollowUp(ready, now + 86_400_000), 'Ask the employee to reopen Bouncer for a fresh permission report.');
+  assert.equal(getWorkplaceOnboardingFollowUp(ready, now - 1), 'Ask the employee to open Bouncer so it can report notification permission.');
+  assert.equal(getWorkplaceOnboardingFollowUp({ ...ready, onboarding: { status: 'awaiting_acceptance' } }, now),
+    'Ask the employee to accept their invitation.');
+  assert.equal(getWorkplaceOnboardingFollowUp({ ...ready, onboarding: { status: 'awaiting_acceptance', email: { status: 'failed' } }, androidRegistration: { status: 'none' } }, now),
+    'Retry the invitation email.');
+  assert.equal(getWorkplaceOnboardingFollowUp({ ...ready, androidRegistration: { status: 'none' } }, now),
+    'Ask the employee to sign in to Bouncer on Android and register their phone.');
+  assert.equal(getWorkplaceOnboardingFollowUp({ ...ready, androidRegistration: { status: 'active', permission: null } }, now),
+    'Ask the employee to open Bouncer so it can report notification permission.');
+  assert.equal(getWorkplaceOnboardingFollowUp({ ...ready, androidRegistration: { status: 'active', permission: { granted: false, at: checkedAt } } }, now),
+    'Ask the employee to enable Bouncer notifications in Android settings and reopen the app.');
+  assert.equal(getWorkplaceOnboardingFollowUp({ ...ready, active: false, onboarding: { status: 'not_invited' } }, now), null);
 });
