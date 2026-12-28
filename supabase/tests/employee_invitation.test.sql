@@ -1,11 +1,12 @@
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(27);
+select plan(34);
 
 insert into auth.users (id, email, email_confirmed_at) values
   ('41000000-0000-4000-8000-000000000001', 'invite-admin@example.test', now()),
   ('41000000-0000-4000-8000-000000000002', 'invite-employee@example.test', now()),
-  ('41000000-0000-4000-8000-000000000003', 'invite-other@example.test', now());
+  ('41000000-0000-4000-8000-000000000003', 'invite-other@example.test', now()),
+  ('41000000-0000-4000-8000-000000000004', 'new@example.test', now());
 insert into public.customers (id, name, slug) values
   ('42000000-0000-4000-8000-000000000001', 'Invitation test', 'invitation-test');
 insert into public.workplaces (id, customer_id, name) values
@@ -91,8 +92,17 @@ select throws_ok($$select public.add_workplace_employee('43000000-0000-4000-8000
   '23505', 'This work email is already on the organization roster.', 'normalized duplicates are rejected');
 select is((select status from public.get_workplace_employee_onboarding('43000000-0000-4000-8000-000000000001')
   where employee_id = current_setting('test.new_employee')::uuid), 'not_invited', 'new roster entry is visible before an invite is sent');
-select is(public.prepare_employee_invitation_email('43000000-0000-4000-8000-000000000001',
-  current_setting('test.new_employee')::uuid) ->> 'email', 'new@example.test', 'existing invitation flow accepts the new roster entry');
+do $$
+declare
+  payload jsonb;
+begin
+  payload := public.prepare_employee_invitation_email('43000000-0000-4000-8000-000000000001',
+    current_setting('test.new_employee')::uuid);
+  perform set_config('test.new_invite', payload ->> 'token', true);
+  perform set_config('test.new_invited_email', payload ->> 'email', true);
+end;
+$$;
+select is(current_setting('test.new_invited_email'), 'new@example.test', 'existing invitation flow accepts the new roster entry');
 reset role;
 select ok((select full_name = 'New Employee' and work_email = 'new@example.test' and auth_user_id is null
   from public.employees where id = current_setting('test.new_employee')::uuid),
@@ -108,6 +118,29 @@ reset role;
 set local role authenticated;
 select is((select email_status from public.get_workplace_employee_onboarding('43000000-0000-4000-8000-000000000001')
   where employee_id = '44000000-0000-4000-8000-000000000001'), 'accepted', 'manager can see email status after refreshing');
+select ok(not has_function_privilege('anon', 'public.revoke_workplace_employee_invitation(uuid,uuid,uuid)', 'EXECUTE'),
+  'anonymous callers cannot revoke invitations');
+select set_config('test.pending_invitation_id', (select invitation_id::text
+  from public.get_workplace_employee_onboarding('43000000-0000-4000-8000-000000000001')
+  where employee_id = current_setting('test.new_employee')::uuid), true);
+select throws_ok($$select public.revoke_workplace_employee_invitation(
+  '43000000-0000-4000-8000-000000000002', current_setting('test.new_employee')::uuid,
+  current_setting('test.pending_invitation_id')::uuid)$$,
+  '42501', 'Workplace administrator access is required.', 'revocation is limited to the assigned workplace');
+select ok(public.revoke_workplace_employee_invitation(
+  '43000000-0000-4000-8000-000000000001', current_setting('test.new_employee')::uuid,
+  current_setting('test.pending_invitation_id')::uuid), 'an assigned manager can revoke the pending invitation');
+select is((select status from public.get_workplace_employee_onboarding('43000000-0000-4000-8000-000000000001')
+  where employee_id = current_setting('test.new_employee')::uuid), 'revoked', 'refreshed roster shows revocation');
+select ok(not public.revoke_workplace_employee_invitation(
+  '43000000-0000-4000-8000-000000000001', current_setting('test.new_employee')::uuid,
+  current_setting('test.pending_invitation_id')::uuid), 'repeat revocation cannot change the audit record');
+select set_config('request.jwt.claim.sub', '41000000-0000-4000-8000-000000000004', true);
+select throws_ok($$select public.accept_employee_invitation(current_setting('test.new_invite')::uuid)$$,
+  '42501', 'Invitation cannot be accepted.', 'revoked link cannot enroll the verified recipient');
 reset role;
+select ok((select revoked_by = '41000000-0000-4000-8000-000000000001'::uuid and revoked_at is not null
+  from public.employee_invitations where id = current_setting('test.pending_invitation_id')::uuid),
+  'revocation retains the acting admin and timestamp');
 select * from finish();
 rollback;

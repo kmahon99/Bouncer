@@ -178,6 +178,15 @@ export function createSupabaseManagerClient({ url, publicKey, fetchImpl = fetch,
       });
     },
 
+    async revokeEmployeeInvitation(workplaceId, employeeId, invitationId) {
+      const site = authorizedSites?.find((item) => item.id === workplaceId);
+      if (!site) throw new Error('Choose an assigned workplace.');
+      return request('/rest/v1/rpc/revoke_workplace_employee_invitation', {
+        method: 'POST', authenticated: true,
+        body: { p_workplace_id: workplaceId, p_employee_id: employeeId, p_invitation_id: invitationId },
+      });
+    },
+
     async loadManagerContext() {
       if (!session) throw new Error('Please sign in to continue.');
       const user = await request('/auth/v1/user', { authenticated: true });
@@ -448,7 +457,8 @@ export function createSupabaseManagerClient({ url, publicKey, fetchImpl = fetch,
             active: employee.active === true,
             onboarding: {
               status: onboarding?.status ?? 'unknown',
-              at: onboarding?.status === 'accepted' ? onboarding.accepted_at : onboarding?.issued_at ?? null,
+              at: onboarding?.revoked_at ?? (onboarding?.status === 'accepted' ? onboarding.accepted_at : onboarding?.issued_at ?? null),
+              ...(onboarding?.invitation_id ? { invitationId: onboarding.invitation_id } : {}),
               ...(onboarding?.email_status ? { email: { status: onboarding.email_status, at: onboarding.email_status_at } } : {}),
             },
             androidRegistration: {

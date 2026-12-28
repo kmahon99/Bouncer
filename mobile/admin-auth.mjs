@@ -284,6 +284,7 @@ function renderWorkplaceRoster(employees) {
     accepted: 'Invitation accepted',
     account_linked: 'Employee account linked',
     invalidated: 'Invitation no longer valid',
+    revoked: 'Invitation revoked',
   };
   for (const employee of employees) {
     const item = document.createElement('li');
@@ -315,7 +316,7 @@ function renderWorkplaceRoster(employees) {
         : 'Android notification permission unknown';
       item.append(permission);
     }
-    if (employee.active && ['not_invited', 'awaiting_acceptance', 'expired', 'invalidated'].includes(employee.onboarding.status)) {
+    if (employee.active && ['not_invited', 'awaiting_acceptance', 'expired', 'invalidated', 'revoked'].includes(employee.onboarding.status)) {
       const workplace = document.querySelector('#admin-site-select').selectedOptions[0];
       const invite = document.createElement('button');
       invite.type = 'button';
@@ -335,6 +336,31 @@ function renderWorkplaceRoster(employees) {
         }
       });
       item.append(invite, result);
+      if (employee.onboarding.status === 'awaiting_acceptance' && employee.onboarding.invitationId) {
+        const revoke = document.createElement('button');
+        revoke.type = 'button';
+        revoke.textContent = 'Revoke invitation';
+        revoke.addEventListener('click', async () => {
+          if (!window.confirm(`Revoke the pending invitation for ${employee.email}? The old link will stop working.`)) return;
+          revoke.disabled = true;
+          invite.disabled = true;
+          try {
+            const revoked = await client.revokeEmployeeInvitation(workplace.value, employee.id, employee.onboarding.invitationId);
+            if (!revoked) {
+              result.textContent = 'This invitation is no longer pending. Refresh the roster to see its current status.';
+              return;
+            }
+            result.textContent = 'Invitation revoked.';
+            if (document.querySelector('#admin-site-select').selectedOptions[0] === workplace) workplaceRosterRefresh.click();
+          } catch (error) {
+            result.textContent = error instanceof Error ? error.message : 'Could not revoke the invitation.';
+          } finally {
+            revoke.disabled = false;
+            invite.disabled = false;
+          }
+        });
+        item.insertBefore(revoke, result);
+      }
     }
     workplaceRosterList.append(item);
   }
