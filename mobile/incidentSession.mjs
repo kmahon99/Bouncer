@@ -16,6 +16,13 @@ export async function withIncidentCheckDeadline(operation, timeoutMs = 8_000) {
   }
 }
 
+/** @param {() => Promise<string | void>} refresh @param {() => boolean} isForeground */
+export async function refreshIncidentOnForeground(refresh, isForeground, retryDelayMs = 1_500) {
+  if (await refresh() !== 'hosted-empty' || !isForeground()) return;
+  await new Promise((resolve) => setTimeout(resolve, retryDelayMs));
+  if (isForeground()) await refresh();
+}
+
 export function normalizeApiUrl(value) {
   return typeof value === 'string' ? value.trim().replace(/\/+$/, '') : '';
 }

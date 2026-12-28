@@ -9,7 +9,7 @@ import { Fragment, useCallback, useEffect, useRef, useState, type ComponentRef }
 import { AppState, KeyboardAvoidingView, Linking, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { evaluateAssemblyAreaReport, type AssemblyArea } from './assemblySafety.mjs';
 import { getFreshLocation } from './freshLocation.mjs';
-import { createIncidentSessionStore, getActiveIncident, loadActiveIncidentForSession, normalizeApiUrl, postIncidentAcknowledgement, withIncidentCheckDeadline } from './incidentSession.mjs';
+import { createIncidentSessionStore, getActiveIncident, loadActiveIncidentForSession, normalizeApiUrl, postIncidentAcknowledgement, refreshIncidentOnForeground, withIncidentCheckDeadline } from './incidentSession.mjs';
 import { createEmployeeDeviceRegistrar } from './employeeDeviceRegistration.mjs';
 import { getAppBackend, useLocalDemo } from './appBackend';
 import { getSupabaseTerminalAction, normalizeEmployeeIncidents, requestReportSafePermission } from './supabaseEmployeeIncident.mjs';
@@ -81,6 +81,7 @@ export default function App() {
   const [trackingMessage, setTrackingMessage] = useState<string | null>(null);
   const handledIncidentIds = useRef(new Set<string>());
   const activeIncidentRef = useRef<Incident | null>(null);
+  const incidentCheckSequence = useRef(0);
   const serverClockOffsetMs = useRef(0);
   const employeeRegistrar = useRef<ReturnType<typeof createEmployeeDeviceRegistrar> | null>(null);
 
@@ -400,21 +401,22 @@ export default function App() {
   }, [openIncidentData]);
 
   const refreshActiveIncident = useCallback(async () => {
+    const check = ++incidentCheckSequence.current;
     if (!sessionRestored) return;
     if ((useLocalDemo && !normalizedApiUrl) || !pushToken) {
       setActiveIncidentChecked(true);
       return;
     }
 
-    setActiveIncidentChecked(false);
     const incidentAtRequestStart = activeIncidentRef.current?.id ?? null;
     const registrar = employeeRegistrar.current;
+    const isCurrent = () => incidentCheckSequence.current === check && employeeRegistrar.current === registrar;
     try {
       const lookup = await withIncidentCheckDeadline(loadActiveIncidentForSession(
         registrar ? async () => normalizeEmployeeIncidents(await registrar.getActiveIncidents()) : null,
         useLocalDemo ? () => getActiveIncident({ apiUrl: normalizedApiUrl, device: pushToken }) : null,
       ));
-      if (employeeRegistrar.current !== registrar) return;
+      if (!isCurrent()) return;
       if (registrar || (lookup.source === 'local' && lookup.result.ok)) {
         setIncidentCheckError((current) => registrar || current?.startsWith('Saved employee session') !== true ? null : current);
       }
@@ -428,7 +430,7 @@ export default function App() {
             setResolvedNotice(`${current.title} is no longer active on the server. Check with management if you need help.`);
             handledIncidentIds.current.delete(current.id);
           }
-          return;
+          return current ? undefined : 'hosted-empty';
         }
         if (active.length > 1 && !active.some((item) => item.id === current?.id)) {
           setIncident(null);
@@ -483,11 +485,11 @@ export default function App() {
         await handleIncidentOpen(active, result.acknowledgedAt, result.serverNow);
       }
     } catch (error) {
-      if (employeeRegistrar.current === registrar) {
+      if (isCurrent()) {
         setIncidentCheckError(error instanceof Error ? error.message : 'Could not contact Bouncer.');
       }
     } finally {
-      if (employeeRegistrar.current === registrar) setActiveIncidentChecked(true);
+      if (isCurrent()) setActiveIncidentChecked(true);
     }
   }, [handleIncidentOpen, normalizedApiUrl, pushToken, sessionRestored]);
 
@@ -511,10 +513,17 @@ export default function App() {
   }, [openIncidentData]);
 
   useEffect(() => {
+    let foregroundVisit = 0;
     const subscription = AppState.addEventListener('change', (state) => {
-      if (state === 'active') void refreshActiveIncident();
+      const visit = ++foregroundVisit;
+      if (state === 'active') {
+        void refreshIncidentOnForeground(refreshActiveIncident, () => visit === foregroundVisit);
+      }
     });
-    return () => subscription.remove();
+    return () => {
+      foregroundVisit += 1;
+      subscription.remove();
+    };
   }, [refreshActiveIncident]);
 
   useEffect(() => {
@@ -1034,7 +1043,9 @@ export default function App() {
       </>
   );
 
-  const managerTools = <ManagerDeclaration key={`manager:${normalizedApiUrl}`} apiUrl={normalizedApiUrl} onIncidentEnded={refreshActiveIncident} />;
+  const managerTools = <ManagerDeclaration key={`manager:${normalizedApiUrl}`} apiUrl={normalizedApiUrl} onIncidentEnded={async () => {
+    await refreshActiveIncident();
+  }} />;
   const employeeView = <Fragment key="employee">{employeeContent}</Fragment>;
   const prioritizeIncident = choosingIncident || Boolean(incident) || !activeIncidentChecked;
   const homeHeading = <Text key="home-heading" accessibilityRole="header" style={styles.title}>Bouncer</Text>;

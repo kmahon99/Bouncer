@@ -1,6 +1,24 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createIncidentSessionStore, getActiveIncident, loadActiveIncidentForSession, postIncidentAcknowledgement, withIncidentCheckDeadline } from './incidentSession.mjs';
+import { createIncidentSessionStore, getActiveIncident, loadActiveIncidentForSession, postIncidentAcknowledgement, refreshIncidentOnForeground, withIncidentCheckDeadline } from './incidentSession.mjs';
+
+test('checks once more when the first foreground read predates a hosted declaration', async () => {
+  const results = ['hosted-empty', 'found'];
+  await refreshIncidentOnForeground(async () => results.shift(), () => true, 0);
+  assert.deepEqual(results, []);
+});
+
+test('does not repeat a foreground check for a known incident or after leaving the app', async () => {
+  for (const [result, isForeground] of [['found', true], ['hosted-empty', false]]) {
+    let calls = 0;
+    await refreshIncidentOnForeground(async () => { calls += 1; return result; }, () => isForeground, 0);
+    assert.equal(calls, 1);
+  }
+  let foregroundChecks = 0;
+  let calls = 0;
+  await refreshIncidentOnForeground(async () => { calls += 1; return 'hosted-empty'; }, () => foregroundChecks++ === 0, 0);
+  assert.equal(calls, 1);
+});
 
 test('incident startup checks can recover from a request that never finishes', async () => {
   await assert.rejects(withIncidentCheckDeadline(new Promise(() => {}), 5), /did not respond in time/);
