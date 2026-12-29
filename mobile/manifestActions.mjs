@@ -34,6 +34,13 @@ export function filterIncidentRoster(roster, filter) {
   }
 }
 
+export function searchWorkplaceEmployees(employees, query) {
+  const search = query.trim().toLowerCase().replace(/\s+/g, ' ');
+  if (!search) return employees;
+  return employees.filter(({ name, email }) =>
+    name.toLowerCase().replace(/\s+/g, ' ').includes(search) || email.toLowerCase().includes(search));
+}
+
 const notificationPermissionMaxAgeMs = 24 * 60 * 60 * 1000;
 
 export function getNotificationPermissionFreshness(permission, asOf) {

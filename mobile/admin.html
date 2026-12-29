@@ -103,6 +103,13 @@
       .workplace-section:target { border-color: #67979a; }
       .roster > p[role="status"], .roster > button { margin-inline: 16px; }
       .roster > .auth-form { margin: 0 16px 16px; }
+      #edit-workplace-employee-dialog { width: min(440px, calc(100% - 32px)); color: inherit; }
+      #edit-workplace-employee-dialog::backdrop { background: rgb(21 52 79 / .45); }
+      #edit-workplace-employee { grid-template-columns: 1fr; }
+      #workplace-roster-filter-control { display: flex; flex-wrap: wrap; align-items: end; gap: 12px; margin: 12px 16px; }
+      #workplace-roster-filter-control label { display: grid; gap: 4px; min-width: 0; }
+      #workplace-roster-filter-control input { border: 1px solid #cbd6e1; border-radius: 8px; font: inherit; padding: 9px 12px; width: 100%; }
+      #workplace-roster-filter-control select { margin: 0; min-width: 0; max-width: 100%; width: auto; }
       #add-workplace-employee-status { grid-column: 1 / -1; margin: 0; }
       #add-workplace-employee-status:empty { display: none; }
       .roster > .policy { margin-inline: 16px; }
@@ -142,6 +149,22 @@
             </nav>
           </div>
           <div id="site-list" class="site-list"></div>
+          <section id="organization-access" class="policy workplace-section" hidden>
+            <h3>Organization employee access</h3>
+            <button id="refresh-organization-access" type="button">Refresh employee access list</button>
+            <form id="organization-access-form" hidden>
+              <label for="access-employee">Employee</label>
+              <select id="access-employee" name="employee" required></select>
+              <label for="access-action">Action</label>
+              <select id="access-action" name="action" required></select>
+              <p id="access-action-details"></p>
+              <label for="access-reason">Reason</label>
+              <textarea id="access-reason" name="reason" maxlength="500" required></textarea>
+              <label><input type="checkbox" name="confirmed" required /> I confirm this action for the selected employee.</label>
+              <button type="submit">Apply access change</button>
+            </form>
+            <p id="organization-access-status" role="status"></p>
+          </section>
           <section id="workspace-policy" class="policy workplace-section" aria-labelledby="policy-heading">
             <h3 id="policy-heading">Fire evacuation policy</h3>
             <p id="policy-status" role="status">Choose an assigned workplace to view its published policy.</p>
@@ -276,13 +299,28 @@
             </form>
             <p id="roster-status" class="roster-note" role="status">Select an assigned workplace to load its employee roster.</p>
             <button id="refresh-workplace-roster" type="button" disabled>Refresh employee roster</button>
-            <label id="workplace-roster-filter-control" hidden>
-              <select id="workplace-roster-filter" aria-label="Show workplace employees">
-                <option value="all">All employees</option>
-                <option value="follow_up">Onboarding follow-up needed</option>
-              </select>
-            </label>
+            <div id="workplace-roster-filter-control" hidden>
+              <label>Search employees
+                <input id="workplace-roster-search" type="search" placeholder="Name or work email" autocomplete="off" />
+              </label>
+              <label>Show workplace employees
+                <select id="workplace-roster-filter">
+                  <option value="all">All employees</option>
+                  <option value="follow_up">Onboarding follow-up needed</option>
+                </select>
+              </label>
+            </div>
             <ul id="roster-list" class="roster-list"></ul>
+            <dialog id="edit-workplace-employee-dialog" aria-labelledby="edit-workplace-employee-heading">
+              <h3 id="edit-workplace-employee-heading">Edit employee details</h3>
+              <form id="edit-workplace-employee" class="auth-form">
+                <label>Full name<input name="fullName" type="text" maxlength="160" required /></label>
+                <label>Work email<input name="workEmail" type="email" maxlength="254" required /></label>
+                <p role="status"></p>
+                <button type="submit">Save changes</button>
+                <button type="button">Cancel</button>
+              </form>
+            </dialog>
           </section>
           <section id="workspace-devices" class="enrollments workplace-section" aria-labelledby="workstation-enrollment-heading">
             <h3 id="workstation-enrollment-heading">Windows workstation enrollment</h3>

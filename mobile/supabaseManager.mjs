@@ -178,6 +178,15 @@ export function createSupabaseManagerClient({ url, publicKey, fetchImpl = fetch,
       return employeeId;
     },
 
+    async updateUnlinkedWorkplaceEmployee(workplaceId, employeeId, { fullName, workEmail }) {
+      const site = authorizedSites?.find((item) => item.id === workplaceId);
+      if (!site) throw new Error('Choose an assigned workplace.');
+      return request('/rest/v1/rpc/update_unlinked_workplace_employee', {
+        method: 'POST', authenticated: true,
+        body: { p_workplace_id: workplaceId, p_employee_id: employeeId, p_full_name: fullName, p_work_email: workEmail },
+      });
+    },
+
     async sendEmployeeInvitation(workplaceId, employeeId) {
       const site = authorizedSites?.find((item) => item.id === workplaceId);
       if (!site) throw new Error('Choose an assigned workplace.');
@@ -214,7 +223,13 @@ export function createSupabaseManagerClient({ url, publicKey, fetchImpl = fetch,
         user_id: `eq.${user.id}`,
       });
       const memberships = await request(`/rest/v1/customer_memberships?${membershipQuery}`, { authenticated: true });
+      const organizationOwner = Array.isArray(memberships) && memberships.some((item) => item.role === 'owner');
       const adminMemberships = (Array.isArray(memberships) ? memberships : []).filter((item) => item.role === 'admin');
+      if (organizationOwner && adminMemberships.length === 0) {
+        authorizedSites = [];
+        managerIdentity = { id: user.id, email: user.email };
+        return { email: user.email ?? '', sites: [], organizationOwner };
+      }
       if (adminMemberships.length === 0) {
         await clearSession();
         throw new Error('This account does not have administrator access.');
@@ -251,7 +266,18 @@ export function createSupabaseManagerClient({ url, publicKey, fetchImpl = fetch,
 
       authorizedSites = visibleSites;
       managerIdentity = { id: user.id, email: user.email };
-      return { email: user.email ?? '', sites: visibleSites };
+      return { email: user.email ?? '', sites: visibleSites, ...(organizationOwner ? { organizationOwner } : {}) };
+    },
+
+    async loadOwnedEmployeeAccessRoster() {
+      return request('/rest/v1/rpc/get_owned_employee_access_roster', { authenticated: true });
+    },
+
+    async manageEmployeeAccess(employeeId, action, reason) {
+      return request('/rest/v1/rpc/manage_employee_access', {
+        method: 'POST', authenticated: true,
+        body: { p_employee_id: employeeId, p_action: action, p_reason: reason },
+      });
     },
 
     async loadSiteIncidents(workplaceId) {
@@ -476,6 +502,7 @@ export function createSupabaseManagerClient({ url, publicKey, fetchImpl = fetch,
               status: onboarding?.status ?? 'unknown',
               at: onboarding?.revoked_at ?? (onboarding?.status === 'accepted' ? onboarding.accepted_at : onboarding?.issued_at ?? null),
               ...(onboarding?.invitation_id ? { invitationId: onboarding.invitation_id } : {}),
+              ...(onboarding?.expires_at ? { expiresAt: onboarding.expires_at } : {}),
               ...(onboarding?.email_status ? { email: { status: onboarding.email_status, at: onboarding.email_status_at } } : {}),
             },
             androidRegistration: {

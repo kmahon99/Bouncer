@@ -1,6 +1,6 @@
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(42);
+select plan(58);
 
 insert into auth.users (id, email, email_confirmed_at) values
   ('41000000-0000-4000-8000-000000000001', 'invite-admin@example.test', now()),
@@ -165,9 +165,70 @@ select throws_ok($$select public.get_workplace_employee_invitation_history(
 select is((select count(*)::integer from public.get_workplace_employee_invitation_history(
   '43000000-0000-4000-8000-000000000001', '44000000-0000-4000-8000-000000000001')),
   2, 'history includes both the replaced and accepted invitation');
-select ok((select revoked_at is not null from public.get_workplace_employee_invitation_history(
-  '43000000-0000-4000-8000-000000000001', current_setting('test.new_employee')::uuid)),
+select throws_ok($$select public.update_unlinked_workplace_employee(
+  '43000000-0000-4000-8000-000000000001', '44000000-0000-4000-8000-000000000001', 'Updated', 'updated@example.test')$$,
+  '42501', 'Choose an active, unlinked employee assigned only to this workplace.', 'a linked identity cannot be edited through onboarding');
+select throws_ok($$select public.update_unlinked_workplace_employee(
+  '43000000-0000-4000-8000-000000000002', current_setting('test.new_employee')::uuid, 'Updated', 'updated@example.test')$$,
+  '42501', 'Workplace administrator access is required.', 'an unassigned site cannot update roster details');
+select is(public.update_unlinked_workplace_employee('43000000-0000-4000-8000-000000000001',
+  current_setting('test.new_employee')::uuid, ' Corrected Employee ', ' CORRECTED@example.test '),
+  current_setting('test.new_employee')::uuid, 'an unlinked employee can be corrected after revocation');
+select is(public.prepare_employee_invitation_email('43000000-0000-4000-8000-000000000001',
+  current_setting('test.new_employee')::uuid) ->> 'email', 'corrected@example.test', 'a new invitation uses the corrected email');
+select throws_ok($$select public.update_unlinked_workplace_employee(
+  '43000000-0000-4000-8000-000000000001', current_setting('test.new_employee')::uuid, 'Changed again', 'changed@example.test')$$,
+  '23514', 'Revoke the pending invitation before editing this employee.', 'editing cannot silently invalidate a pending invitation');
+select ok(exists (select 1 from public.get_workplace_employee_invitation_history(
+  '43000000-0000-4000-8000-000000000001', current_setting('test.new_employee')::uuid)
+  where revoked_at is not null),
   'history includes the recorded revocation timestamp');
 reset role;
+set local role authenticated;
+select throws_ok($$select public.manage_employee_access(
+  '44000000-0000-4000-8000-000000000001', 'departure', 'Test departure')$$,
+  '42501', 'Organization owner access is required.', 'a workplace administrator cannot offboard an employee');
+reset role;
+insert into public.customer_memberships (customer_id, user_id, role)
+values ('42000000-0000-4000-8000-000000000001', '41000000-0000-4000-8000-000000000003', 'owner');
+insert into auth.sessions (id, user_id, created_at)
+values ('45000000-0000-4000-8000-000000000002', '41000000-0000-4000-8000-000000000002', clock_timestamp());
+set local role authenticated;
+select set_config('request.jwt.claim.sub', '41000000-0000-4000-8000-000000000003', true);
+select is((select count(*)::integer from public.get_owned_employee_access_roster()), 2,
+  'the owner can select active employees for organization access changes');
+select set_config('request.jwt.claim.sub', '41000000-0000-4000-8000-000000000002', true);
+select set_config('request.jwt.claims', '{"session_id":"45000000-0000-4000-8000-000000000002"}', true);
+select ok(public.register_employee_device('ExponentPushToken[old_phone]') is not null, 'the old phone starts registered');
+select set_config('request.jwt.claim.sub', '41000000-0000-4000-8000-000000000003', true);
+select is(public.manage_employee_access(
+  '44000000-0000-4000-8000-000000000001', 'phone_reset', 'Lost phone'), 1,
+  'a lost-phone reset disables the old registration');
+select set_config('request.jwt.claim.sub', '41000000-0000-4000-8000-000000000002', true);
+select throws_ok($$select public.register_employee_device('ExponentPushToken[old_phone]')$$,
+  '42501', 'Android enrollment requires account recovery and a new sign-in.', 'registration is blocked during recovery');
+select set_config('request.jwt.claim.sub', '41000000-0000-4000-8000-000000000003', true);
+select is(public.manage_employee_access(
+  '44000000-0000-4000-8000-000000000001', 'recovery_confirmed', 'Credential recovery verified'), 0,
+  'an owner can confirm recovery');
+select set_config('request.jwt.claim.sub', '41000000-0000-4000-8000-000000000002', true);
+select throws_ok($$select public.register_employee_device('ExponentPushToken[old_phone]')$$,
+  '42501', 'Android enrollment requires account recovery and a new sign-in.', 'the prior session remains blocked after recovery');
+reset role;
+insert into auth.sessions (id, user_id, created_at)
+values ('45000000-0000-4000-8000-000000000001', '41000000-0000-4000-8000-000000000002', clock_timestamp());
+set local role authenticated;
+select set_config('request.jwt.claims', '{"session_id":"45000000-0000-4000-8000-000000000001"}', true);
+select ok(public.register_employee_device('ExponentPushToken[replacement_phone]') is not null,
+  'a new session can enroll a replacement after confirmed recovery');
+select set_config('request.jwt.claim.sub', '41000000-0000-4000-8000-000000000003', true);
+select is(public.manage_employee_access(
+  '44000000-0000-4000-8000-000000000001', 'departure', 'Test departure'), 1,
+  'an owner can deactivate the employee across the organization');
+reset role;
+select ok((select not active from public.employees where id = '44000000-0000-4000-8000-000000000001'),
+  'departure preserves the roster identity as inactive');
+select is((select count(*)::integer from public.employee_access_events
+  where employee_id = '44000000-0000-4000-8000-000000000001'), 3, 'each access change is audited');
 select * from finish();
 rollback;

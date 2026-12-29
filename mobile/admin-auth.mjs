@@ -1,5 +1,5 @@
 import { createSupabaseManagerClient, getWorkstationCheckInFreshness, WORKSTATION_CHECK_IN_STALE_MINUTES } from './supabaseManager.mjs';
-import { filterIncidentRoster, getNotificationPermissionFreshness, getWorkplaceOnboardingFollowUp } from './manifestActions.mjs';
+import { filterIncidentRoster, getNotificationPermissionFreshness, getWorkplaceOnboardingFollowUp, searchWorkplaceEmployees } from './manifestActions.mjs';
 import { confirmIncidentDeclaration, createIncidentDeclarationReview } from './incidentDeclaration.mjs';
 
 const status = document.querySelector('#auth-status');
@@ -10,9 +10,11 @@ const workplaceRosterStatus = document.querySelector('#roster-status');
 const workplaceRosterList = document.querySelector('#roster-list');
 const workplaceRosterRefresh = document.querySelector('#refresh-workplace-roster');
 const workplaceRosterFilter = document.querySelector('#workplace-roster-filter');
+const workplaceRosterSearch = document.querySelector('#workplace-roster-search');
 const workplaceRosterFilterControl = document.querySelector('#workplace-roster-filter-control');
 let workplaceEmployees = [];
 workplaceRosterFilter.addEventListener('change', () => renderWorkplaceRoster(workplaceEmployees));
+workplaceRosterSearch.addEventListener('input', () => renderWorkplaceRoster(workplaceEmployees));
 const addWorkplaceEmployeeForm = document.querySelector('#add-workplace-employee');
 const addWorkplaceEmployeeStatus = document.querySelector('#add-workplace-employee-status');
 const workstationRefresh = document.querySelector('#refresh-workstation-enrollments');
@@ -116,6 +118,9 @@ form.addEventListener('submit', async (event) => {
 });
 
 document.querySelector('#auth-signout').addEventListener('click', async () => {
+  managerContext = null;
+  ownerEmployees = [];
+  ownerAccessEmployee.replaceChildren();
   addWorkplaceEmployeeForm.reset();
   addWorkplaceEmployeeForm.hidden = true;
   addWorkplaceEmployeeStatus.textContent = '';
@@ -128,6 +133,7 @@ document.querySelector('#auth-signout').addEventListener('click', async () => {
   workplaceRosterList.replaceChildren();
   workplaceEmployees = [];
   workplaceRosterFilter.value = 'all';
+  workplaceRosterSearch.value = '';
   workplaceRosterFilterControl.hidden = true;
   workplaceRosterRefresh.disabled = true;
   workplaceRosterStatus.textContent = 'Select an assigned workplace to load its employee roster.';
@@ -157,6 +163,7 @@ document.querySelector('#admin-site-select').addEventListener('change', async (e
   workplaceRosterList.replaceChildren();
   workplaceEmployees = [];
   workplaceRosterFilter.value = 'all';
+  workplaceRosterSearch.value = '';
   workplaceRosterFilterControl.hidden = true;
   workplaceRosterRefresh.disabled = true;
   const workstationList = document.querySelector('#workstation-enrollment-list');
@@ -272,6 +279,49 @@ workstationRefresh.addEventListener('click', async () => {
   }
 });
 
+const editEmployeeDialog = document.querySelector('#edit-workplace-employee-dialog');
+const editEmployeeForm = document.querySelector('#edit-workplace-employee');
+const editEmployeeStatus = editEmployeeForm.querySelector('[role="status"]');
+const editEmployeeSubmit = editEmployeeForm.querySelector('[type="submit"]');
+const editEmployeeCancel = editEmployeeForm.querySelector('[type="button"]');
+const editableOnboardingStates = new Set(['not_invited', 'expired', 'invalidated', 'revoked']);
+let employeeEdit;
+
+editEmployeeCancel.addEventListener('click', () => editEmployeeDialog.close());
+editEmployeeDialog.addEventListener('cancel', (event) => {
+  if (editEmployeeSubmit.disabled) event.preventDefault();
+});
+editEmployeeForm.addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const { siteSelect, workplace, employeeId } = employeeEdit;
+  if (siteSelect.selectedOptions[0] !== workplace) return;
+  editEmployeeSubmit.disabled = true;
+  editEmployeeCancel.disabled = true;
+  editEmployeeStatus.textContent = 'Saving changes…';
+  try {
+    await client.updateUnlinkedWorkplaceEmployee(workplace.value, employeeId,
+      Object.fromEntries(new FormData(editEmployeeForm)));
+    editEmployeeDialog.close();
+    if (siteSelect.selectedOptions[0] === workplace) workplaceRosterRefresh.click();
+  } catch (error) {
+    editEmployeeStatus.textContent = error.message || 'Could not update employee details.';
+  } finally {
+    editEmployeeSubmit.disabled = false;
+    editEmployeeCancel.disabled = false;
+  }
+});
+
+function openEmployeeEdit(employee) {
+  const siteSelect = document.querySelector('#admin-site-select');
+  const workplace = siteSelect.selectedOptions[0];
+  if (!workplace?.value) return;
+  employeeEdit = { siteSelect, workplace, employeeId: employee.id };
+  editEmployeeForm.elements.fullName.value = employee.name ?? '';
+  editEmployeeForm.elements.workEmail.value = employee.email ?? '';
+  editEmployeeStatus.textContent = '';
+  editEmployeeDialog.showModal();
+}
+
 function renderWorkplaceRoster(employees) {
   workplaceEmployees = employees;
   workplaceRosterList.replaceChildren();
@@ -289,9 +339,13 @@ function renderWorkplaceRoster(employees) {
     if (action) followUp.set(employee, action);
   }
   const showingFollowUp = workplaceRosterFilter.value === 'follow_up';
-  workplaceRosterStatus.textContent = showingFollowUp
-    ? `Showing ${followUp.size} of ${active.length} active employees with onboarding follow-up needed.`
-    : `${registered} of ${active.length} active employees have an active Android push registration. ${followUp.size} need onboarding follow-up. Phone reachability is unknown.`;
+  const eligible = showingFollowUp ? [...followUp.keys()] : employees;
+  const visible = searchWorkplaceEmployees(eligible, workplaceRosterSearch.value);
+  workplaceRosterStatus.textContent = workplaceRosterSearch.value.trim()
+    ? `Showing ${visible.length} of ${eligible.length} employees in this view.`
+    : showingFollowUp
+      ? `Showing ${followUp.size} of ${active.length} active employees with onboarding follow-up needed.`
+      : `${registered} of ${active.length} active employees have an active Android push registration. ${followUp.size} need onboarding follow-up. Phone reachability is unknown.`;
   const labels = {
     active: 'Active Android push registration',
     inactive: 'Inactive Android push registration',
@@ -307,19 +361,29 @@ function renderWorkplaceRoster(employees) {
     invalidated: 'Invitation no longer valid',
     revoked: 'Invitation revoked',
   };
-  for (const employee of showingFollowUp ? followUp.keys() : employees) {
+  for (const employee of visible) {
     const item = document.createElement('li');
     const name = document.createElement('strong');
     name.textContent = employee.name || 'Unnamed employee';
     const details = document.createElement('small');
     details.textContent = `${employee.email || 'No work email'} · ${employee.active ? 'Active employee' : 'Inactive employee'}`;
     const onboarding = document.createElement('small');
-    onboarding.textContent = (onboardingLabels[employee.onboarding.status] ?? 'Onboarding status unavailable') +
-      (employee.onboarding.at ? ` · ${formatEnrollmentTime(employee.onboarding.at)}` : '');
+    const { status, at, expiresAt } = employee.onboarding;
+    const statusTime = status === 'expired' ? expiresAt : at;
+    onboarding.textContent = (onboardingLabels[status] ?? 'Onboarding status unavailable') +
+      (statusTime ? ` · ${formatEnrollmentTime(statusTime)}` : '') +
+      (status === 'awaiting_acceptance' && expiresAt ? ` · Expires ${formatEnrollmentTime(expiresAt)}` : '');
     const registration = document.createElement('small');
     registration.textContent = labels[employee.androidRegistration.status] +
       (employee.androidRegistration.at ? ` · Last registration activity ${formatEnrollmentTime(employee.androidRegistration.at)}` : '');
     item.append(name, details, onboarding, registration);
+    if (employee.active && editableOnboardingStates.has(employee.onboarding.status)) {
+      const edit = document.createElement('button');
+      edit.type = 'button';
+      edit.textContent = 'Edit employee details';
+      edit.addEventListener('click', () => openEmployeeEdit(employee));
+      item.append(edit);
+    }
     if (showingFollowUp) {
       const action = document.createElement('p');
       action.textContent = followUp.get(employee);
@@ -1010,8 +1074,89 @@ document.querySelector('#publish-policy').addEventListener('click', async () => 
   }
 });
 
+const ownerAccessPanel = document.querySelector('#organization-access');
+const ownerAccessForm = document.querySelector('#organization-access-form');
+const ownerAccessStatus = document.querySelector('#organization-access-status');
+const ownerAccessEmployee = document.querySelector('#access-employee');
+const ownerAccessAction = document.querySelector('#access-action');
+const ownerAccessRefresh = document.querySelector('#refresh-organization-access');
+const accessActions = {
+  departure: ['Record organization-wide departure', 'Remove employee access across the organization and revoke registered devices. Check any active incident roster and follow up with the incident manager.'],
+  phone_reset: ['Reset lost Android phone access', 'Disable all Android registrations and block new Android enrollment until account recovery is confirmed.'],
+  recovery_confirmed: ['Confirm account recovery', 'Confirm only after verifying the employee’s identity, resetting their credentials and signing out existing sessions. The employee must sign in again to register a replacement.'],
+};
+let ownerEmployees = [];
+
+function renderOwnerAccessActions() {
+  const employee = ownerEmployees.find((item) => item.employee_id === ownerAccessEmployee.value);
+  ownerAccessAction.replaceChildren(new Option('Choose an action…', ''));
+  ownerAccessAction.add(new Option(accessActions.departure[0], 'departure'));
+  if (employee?.linked) {
+    const action = employee.recovery_required ? 'recovery_confirmed' : 'phone_reset';
+    ownerAccessAction.add(new Option(accessActions[action][0], action));
+  }
+  showOwnerAccessDetails();
+}
+
+function showOwnerAccessDetails() {
+  document.querySelector('#access-action-details').textContent = accessActions[ownerAccessAction.value]?.[1] ?? '';
+  ownerAccessForm.elements.confirmed.checked = false;
+}
+
+async function refreshOwnerAccess(context, success) {
+  ownerAccessForm.hidden = true;
+  ownerAccessRefresh.disabled = true;
+  ownerAccessStatus.textContent = 'Loading organization employees…';
+  try {
+    const employees = await client.loadOwnedEmployeeAccessRoster();
+    if (managerContext !== context) return;
+    ownerEmployees = employees;
+    ownerAccessForm.reset();
+    ownerAccessEmployee.replaceChildren(new Option('Choose an employee…', ''));
+    for (const employee of employees) {
+      ownerAccessEmployee.add(new Option(
+        `${employee.organization_name} · ${employee.full_name} · ${employee.work_email}${employee.recovery_required ? ' · Recovery required' : ''}`,
+        employee.employee_id,
+      ));
+    }
+    renderOwnerAccessActions();
+    ownerAccessStatus.textContent = success ?? (employees.length ? '' : 'No active employees found.');
+    ownerAccessForm.hidden = !employees.length;
+  } catch {
+    if (managerContext === context) ownerAccessStatus.textContent = success
+      ? `${success} Refresh the list to see current employee access.` : 'Could not load organization employees.';
+  } finally {
+    if (managerContext === context) ownerAccessRefresh.disabled = false;
+  }
+}
+
+ownerAccessEmployee.addEventListener('change', renderOwnerAccessActions);
+ownerAccessAction.addEventListener('change', showOwnerAccessDetails);
+ownerAccessRefresh.addEventListener('click', () => void refreshOwnerAccess(managerContext));
+ownerAccessForm.addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const context = managerContext;
+  const submit = ownerAccessForm.querySelector('button[type="submit"]');
+  const { employee, action, reason } = Object.fromEntries(new FormData(ownerAccessForm));
+  submit.disabled = true;
+  ownerAccessRefresh.disabled = true;
+  try {
+    const count = await client.manageEmployeeAccess(employee, action, reason);
+    if (managerContext === context) {
+      await refreshOwnerAccess(context, `Access change recorded. Devices disabled: ${count}.`);
+    }
+  } catch (error) {
+    if (managerContext === context) ownerAccessStatus.textContent = error.message || 'Could not apply access change.';
+  } finally {
+    submit.disabled = false;
+    if (managerContext === context) ownerAccessRefresh.disabled = false;
+  }
+});
+
 function renderManagerContext(context) {
   managerContext = context;
+  ownerAccessPanel.hidden = !context.organizationOwner;
+  if (context.organizationOwner) void refreshOwnerAccess(context);
   document.querySelector('#signed-in-as').textContent = context.email || 'Administrator';
   const list = document.querySelector('#site-list');
   list.replaceChildren();
@@ -1019,7 +1164,7 @@ function renderManagerContext(context) {
   siteSelect.replaceChildren();
   if (context.sites.length === 0) {
     const empty = document.createElement('p');
-    empty.textContent = 'This account has administrator membership but no active site assignment.';
+    empty.textContent = 'This account has no active workplace administrator assignment.';
     list.append(empty);
     siteSelect.add(new Option('No assigned workplaces', ''));
     siteSelect.disabled = true;

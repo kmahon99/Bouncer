@@ -187,6 +187,8 @@ Local verification found a Demo Office drill on policy version 8 with one employ
 - Next: test explicit credential rotation and confirm the replacement credential checks in successfully. Keep incident restriction/release commands out of this slice. Third-party premises and one-time QR visitor/contractor access remain future scope.
 
 ### BOU-013 — Invite employees and associate their devices
+
+- Roster corrections allow an assigned administrator to edit the name and work email of an active, unlinked employee assigned only to that workplace. Revoke a pending invitation before editing, then send a new invitation to the corrected address.
 - Status: In progress
 - Priority: P0
 - Dependencies: BOU-010, BOU-011, BOU-012
@@ -201,6 +203,9 @@ Local verification found a Demo Office drill on policy version 8 with one employ
 - Hosted validation: Demo Office admins created employees and sent invitations from the portal. Mailtrap captured new-account and existing-account emails. The roster retained send, failed-send, retry, acceptance, and revocation timestamps. A revoked link failed to enroll its recipient. An existing confirmed account accepted its invitation, signed in with its original password, and registered the Galaxy. Push delivery was outside these checks.
 - Onboarding follow-up filter: The workplace roster can show active employees with an incomplete account link, no active Android registration, or missing or disabled notification permission evidence. The filter uses the last recorded evidence and does not infer current phone reachability.
 - Follow-up actions: The filtered view shows one next action per employee, starting with invitation or account setup, then Android registration, then permission reporting. A failed send points to retry, and a stale report points to refreshing evidence on the phone.
+- Invitation deadlines: The roster shows when a pending invitation expires and uses the expiry timestamp for expired invitations. The server determines invitation status when the roster loads or refreshes.
+- Departure and device replacement: Preserve the employee record and historical incident rosters. Audit who made the change, when, the reason, and which access or registrations changed. Verify eligibility for future incident delivery after revocation and check the behavior during an active incident. For a lost phone, verify that the old session cannot silently register it again and that the employee can enroll a replacement through the approved recovery flow.
+- Organization owners manage departure and Android recovery in the portal. The demo uses a distinct, explicitly provisioned owner membership. Lost-phone recovery blocks registration until an owner verifies identity, completes password reset and session revocation through the Auth recovery process, and records confirmation. The replacement phone must create a fresh session after that confirmation.
 - Acceptance criteria:
   - An admin can create an employee account and issue an expiring, single-use email invitation or enrollment QR code.
   - The employee signs into Bouncer on their Android phone and the company Windows agent is securely associated with that employee through the account/enrollment flow.

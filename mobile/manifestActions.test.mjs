@@ -1,6 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { canManagerMarkSafe, canManagerRecordException, filterIncidentRoster, getWorkplaceOnboardingFollowUp, groupIncidentRoster } from './manifestActions.mjs';
+import { canManagerMarkSafe, canManagerRecordException, filterIncidentRoster, getWorkplaceOnboardingFollowUp, groupIncidentRoster, searchWorkplaceEmployees } from './manifestActions.mjs';
+
+test('searches only the supplied workplace rows by name or work email', () => {
+  const employee = { name: 'Replacement Confirmed', email: 'replacement-confirmed@example.test' };
+  const pending = { name: 'Replacement Test', email: 'replacement-test@example.test' };
+  assert.deepEqual(searchWorkplaceEmployees([employee, pending], '  REPLACEMENT  TEST '), [pending]);
+  assert.deepEqual(searchWorkplaceEmployees([employee, pending], 'confirmed@example'), [employee]);
+  assert.deepEqual(searchWorkplaceEmployees([pending], 'confirmed@example'), []);
+  assert.deepEqual(searchWorkplaceEmployees([employee, pending], '   '), [employee, pending]);
+});
 
 test('roster groups keep follow-up separate from acknowledgement and recorded outcomes', () => {
   const safe = { accountabilityStatus: 'employee_reported_safe', responseStatus: 'unacknowledged' };
