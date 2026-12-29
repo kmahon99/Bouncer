@@ -12,7 +12,8 @@ test('hosted admin build includes authenticated tools and excludes local demo re
     SUPABASE_URL: 'https://demo.example.test', SUPABASE_PUBLISHABLE_KEY: 'sb_publishable_test',
   });
   assert.deepEqual((await readdir(output)).sort(), [
-    'admin-auth.mjs', 'admin-config.json', 'employee-invitation.html', 'employee-invitation.mjs', 'incidentDeclaration.mjs', 'index.html',
+    'admin-auth.mjs', 'admin-config.json', 'employee-invitation.html', 'employee-invitation.mjs', 'employee-recovery.html',
+    'employee-recovery.mjs', 'incidentDeclaration.mjs', 'index.html',
     'manifestActions.mjs', 'supabaseManager.mjs',
   ]);
   const html = await readFile(join(output, 'index.html'), 'utf8');

@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>Recover your Bouncer account</title>
+  <style>
+    [hidden] { display: none !important; }
+    body { font: 1rem/1.5 system-ui, sans-serif; background: #f4f6f9; color: #17283b; }
+    main { max-width: 26rem; margin: 2rem auto; padding: 1.5rem; background: white; border-radius: 1rem; }
+    input, button { display: block; font: inherit; margin: .25rem 0 1rem; padding: .6rem; }
+  </style>
+  <script type="module" src="./employee-recovery.mjs"></script>
+</head>
+<body>
+  <main>
+    <h1>Recover your Bouncer account</h1>
+    <p role="status">Checking your recovery link…</p>
+    <button id="verify-recovery" type="button" hidden>Continue with recovery</button>
+    <form hidden>
+      <label for="new-password">New password</label>
+      <input id="new-password" type="password" autocomplete="new-password" required>
+      <button type="submit">Update password and sign out all devices</button>
+    </form>
+  </main>
+</body>
+</html>

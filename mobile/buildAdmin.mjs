@@ -8,6 +8,7 @@ const localDemoBlock = /<!-- BEGIN LOCAL DEMO -->[\s\S]*?<!-- END LOCAL DEMO -->
 const assets = [
   'admin-auth.mjs', 'supabaseManager.mjs', 'manifestActions.mjs', 'incidentDeclaration.mjs',
   'employee-invitation.html', 'employee-invitation.mjs',
+  'employee-recovery.html', 'employee-recovery.mjs',
 ];
 
 export async function buildAdmin(output, environment = process.env) {

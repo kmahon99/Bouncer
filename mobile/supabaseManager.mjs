@@ -167,6 +167,19 @@ export function createSupabaseManagerClient({ url, publicKey, fetchImpl = fetch,
       });
     },
 
+    async verifyEmployeeRecovery(tokenHash) {
+      const result = await request('/auth/v1/verify', {
+        method: 'POST', body: { token_hash: tokenHash, type: 'recovery' },
+      });
+      session = normalizeSession(result, now);
+      return result.user?.email ?? '';
+    },
+
+    async signOutAllSessions() {
+      await request('/auth/v1/logout?scope=global', { method: 'POST', authenticated: true });
+      await clearSession();
+    },
+
     async addWorkplaceEmployee(workplaceId, { fullName, workEmail }) {
       const site = authorizedSites?.find((item) => item.id === workplaceId);
       if (!site) throw new Error('Choose an assigned workplace.');
