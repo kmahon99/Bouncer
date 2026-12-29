@@ -36,6 +36,7 @@ async function prepareAcceptance() {
   const existingAccount = document.querySelector('#existing-account');
   const email = form.elements.namedItem('email');
   const password = form.elements.namedItem('password');
+  const passwordConfirmation = form.elements.namedItem('passwordConfirmation');
   const submit = form.querySelector('button');
   let accountSetup = Boolean(tokenHash) && !existingAccountLink;
   let emailLinkSignIn = Boolean(tokenHash) && existingAccountLink;
@@ -52,6 +53,11 @@ async function prepareAcceptance() {
     password.hidden = emailLinkSignIn;
     password.disabled = emailLinkSignIn;
     password.required = !emailLinkSignIn;
+    passwordConfirmation.labels[0].hidden = !accountSetup;
+    passwordConfirmation.hidden = !accountSetup;
+    passwordConfirmation.disabled = !accountSetup;
+    passwordConfirmation.required = accountSetup;
+    passwordConfirmation.value = '';
     submit.textContent = emailLinkSignIn ? 'Accept invitation and join workplace' : 'Accept invitation';
     existingAccount.textContent = emailLinkSignIn ? 'Use your password instead' : 'Sign in with an existing password';
     status.textContent = accountSetup ? 'Choose a password for the work email that received your invitation.'
@@ -70,8 +76,14 @@ async function prepareAcceptance() {
   updateForm();
   form.addEventListener('submit', async (event) => {
     event.preventDefault();
-    const { email, password } = Object.fromEntries(new FormData(form));
+    const { email, password, passwordConfirmation } = Object.fromEntries(new FormData(form));
+    if (accountSetup && password !== passwordConfirmation) {
+      status.textContent = 'Passwords do not match. Enter the same password in both fields.';
+      form.elements.namedItem('passwordConfirmation').focus();
+      return;
+    }
     form.elements.namedItem('password').value = '';
+    form.elements.namedItem('passwordConfirmation').value = '';
     submit.disabled = true;
     existingAccount.disabled = true;
     status.textContent = 'Accepting your invitation…';

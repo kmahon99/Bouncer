@@ -4,6 +4,7 @@ const status = document.querySelector('[role="status"]');
 const verify = document.querySelector('#verify-recovery');
 const form = document.querySelector('form');
 const password = document.querySelector('#new-password');
+const passwordConfirmation = document.querySelector('#confirm-new-password');
 const submit = form.querySelector('button');
 const token = new URLSearchParams(location.hash.slice(1)).get('token_hash');
 history.replaceState(null, '', location.pathname);
@@ -36,6 +37,11 @@ verify.addEventListener('click', async () => {
 
 form.addEventListener('submit', async (event) => {
   event.preventDefault();
+  if (!passwordUpdated && password.value !== passwordConfirmation.value) {
+    status.textContent = 'Passwords do not match. Enter the same password in both fields.';
+    passwordConfirmation.focus();
+    return;
+  }
   submit.disabled = true;
   try {
     if (!passwordUpdated) {
@@ -43,6 +49,8 @@ form.addEventListener('submit', async (event) => {
       passwordUpdated = true;
       password.value = '';
       password.disabled = true;
+      passwordConfirmation.value = '';
+      passwordConfirmation.disabled = true;
       submit.textContent = 'Sign out all devices';
     }
     await client.signOutAllSessions();

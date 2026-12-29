@@ -139,7 +139,7 @@ export function createEmployeeDeviceRegistrar({ url, publicKey, sessionStore, fe
       const result = await request('/rest/v1/rpc/unregister_employee_device', {
         method: 'POST', authenticated: true, body: { p_expo_push_token: expoPushToken },
       });
-      if (result !== true) throw new Error('This phone is not registered to the signed-in employee account.');
+      if (typeof result !== 'boolean') throw new Error('The device revocation response was invalid.');
     },
 
     async getActiveIncidents() {

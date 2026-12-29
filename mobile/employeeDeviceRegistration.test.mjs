@@ -198,27 +198,36 @@ test('uses the phone-reachable host for a local Supabase endpoint during LAN tes
   );
 });
 
-test('revokes the registered token before sign-out and retains the session if revocation fails', async () => {
-  const requests = [];
-  const sessionStore = memoryStore();
-  const fetchImpl = async (url, options) => {
-    requests.push({ url: String(url), options });
-    if (String(url).includes('grant_type=password')) return response(200, {
-      access_token: 'access', refresh_token: 'refresh', expires_in: 3600,
-      user: { id: 'employee-user', email: 'employee@example.test' },
-    });
-    if (String(url).includes('/rpc/unregister_employee_device')) return response(200, true);
-    if (String(url).endsWith('/auth/v1/logout')) return new Response(null, { status: 204 });
-    throw new Error(`Unexpected request ${url}`);
-  };
-  const registrar = createEmployeeDeviceRegistrar({ ...config, sessionStore, fetchImpl });
-  await registrar.signIn({ email: 'employee@example.test', password: 'password' });
-  await registrar.signOut({ expoPushToken: 'ExponentPushToken[test-phone]' });
+for (const revocation of [true, false, 'failed']) {
+  test(`sign-out handles device revocation result: ${revocation}`, async () => {
+    const requests = [];
+    const sessionStore = memoryStore();
+    const fetchImpl = async (url, options) => {
+      requests.push({ url: String(url), options });
+      if (String(url).includes('grant_type=password')) return response(200, {
+        access_token: 'access', refresh_token: 'refresh', expires_in: 3600,
+        user: { id: 'employee-user', email: 'employee@example.test' },
+      });
+      if (String(url).includes('/rpc/unregister_employee_device')) {
+        return revocation === 'failed' ? response(503, { message: 'Unavailable' }) : response(200, revocation);
+      }
+      if (String(url).endsWith('/auth/v1/logout')) return new Response(null, { status: 204 });
+      throw new Error(`Unexpected request ${url}`);
+    };
+    const registrar = createEmployeeDeviceRegistrar({ ...config, sessionStore, fetchImpl });
+    await registrar.signIn({ email: 'employee@example.test', password: 'password' });
+    if (revocation === 'failed') {
+      await assert.rejects(registrar.signOut({ expoPushToken: 'ExponentPushToken[test-phone]' }), /Unavailable/);
+      assert.equal((await registrar.loadSession()).id, 'employee-user');
+      return;
+    }
+    await registrar.signOut({ expoPushToken: 'ExponentPushToken[test-phone]' });
 
-  assert.match(requests[1].url, /rpc\/unregister_employee_device/);
-  assert.match(requests[2].url, /auth\/v1\/logout/);
-  assert.equal(await registrar.loadSession(), null);
-});
+    assert.match(requests[1].url, /rpc\/unregister_employee_device/);
+    assert.match(requests[2].url, /auth\/v1\/logout/);
+    assert.equal(await registrar.loadSession(), null);
+  });
+}
 
 test('restores employee session and refreshes it before registering a device', async () => {
   const requests = [];
