@@ -35,6 +35,8 @@ test('hosted admin build includes authenticated tools and excludes local demo re
   assert.match(invitation, /<input[^>]+name="passwordConfirmation"[^>]+type="password"[^>]+autocomplete="new-password"/);
   const recovery = await readFile(join(output, 'employee-recovery.html'), 'utf8');
   assert.match(recovery, /<input[^>]+id="confirm-new-password"[^>]+type="password"[^>]+autocomplete="new-password"[^>]+required/);
+  const recoveryScript = await readFile(join(output, 'employee-recovery.mjs'), 'utf8');
+  assert.match(recoveryScript, /error\.code === 'same_password'[\s\S]*?Choose a password different from your current password\./);
   const inviteScript = await readFile(join(output, 'employee-invitation.mjs'), 'utf8');
   const mailTemplate = await readFile(new URL('../supabase/templates/employee-invite.html', import.meta.url), 'utf8');
   assert.match(mailTemplate, /&amp;email={{ urlquery \.Email }}/);

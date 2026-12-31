@@ -43,6 +43,7 @@ form.addEventListener('submit', async (event) => {
     return;
   }
   submit.disabled = true;
+  status.textContent = passwordUpdated ? 'Signing out all devices…' : 'Updating your password…';
   try {
     if (!passwordUpdated) {
       await client.setInvitedEmployeePassword(password.value);
@@ -57,9 +58,16 @@ form.addEventListener('submit', async (event) => {
     form.hidden = true;
     status.textContent = 'Password updated and sessions revoked. Ask your administrator to confirm recovery, then sign in on Android.';
   } catch (error) {
-    status.textContent = passwordUpdated
-      ? 'Password updated. Signing out other devices failed. Retry before asking your administrator to confirm recovery.'
-      : error.message || 'Could not change your password.';
+    if (passwordUpdated) {
+      status.textContent = 'Password updated. Signing out other devices failed. Retry before asking your administrator to confirm recovery.';
+    } else if (error.code === 'same_password') {
+      status.textContent = 'Choose a password different from your current password.';
+      password.value = '';
+      passwordConfirmation.value = '';
+      password.focus();
+    } else {
+      status.textContent = error.message || 'Could not change your password.';
+    }
   } finally {
     submit.disabled = false;
   }
