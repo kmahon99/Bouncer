@@ -490,7 +490,8 @@ Local verification found a Demo Office drill on policy version 8 with one employ
   - Platform tests/manual validation cover multiple monitors, display scaling, sleep/resume, process restart, network loss, and accessibility needs.
 
 ### BOU-052 — Build an operational failure and support playbook
-- Status: Proposed
+- Status: In progress
+- Draft: [Incident operations playbook](INCIDENT-OPERATIONS-PLAYBOOK.md) maps current Android, portal, and Windows evidence to operator actions and defines a synthetic tabletop rehearsal. Run the combined rehearsal before closing the story.
 - Priority: P1
 - Dependencies: BOU-032, BOU-034, BOU-050
 - Acceptance criteria:
